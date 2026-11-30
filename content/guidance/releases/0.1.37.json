@@ -1,0 +1,76 @@
+{
+  "schemaVersion": 1,
+  "kind": "release",
+  "operationChange": "changed",
+  "summary": "ZIP 文本归档还原时会自动给同名结果目录编号，同一个输出位置可以反复使用。",
+  "changes": [
+    {
+      "id": "number-restore-directories",
+      "summary": "在“工具 → ZIP 文本归档”使用“目录还原”或“剪贴板还原”时，第一次保存到 restored。如果名称已被占用，依次使用 restored (2)、restored (3) 等空闲名称，以前的文件会保留。",
+      "guideIds": [
+        "zip-restore-directory",
+        "zip-restore-clipboard"
+      ]
+    },
+    {
+      "id": "show-restore-destination",
+      "summary": "在“输出位置”下方可查看预计保存路径。还原完成后，可在“本次结果”打开实际保存的文件夹或复制路径。",
+      "guideIds": [
+        "zip-restore-directory",
+        "zip-restore-clipboard"
+      ]
+    }
+  ],
+  "review": {
+    "status": "completed-with-gaps",
+    "reviewer": "Codex（本机自动化桌面核对）",
+    "checkedAt": "2026-11-30T17:47:03+08:00",
+    "source": "a9e5dba499335c90f4009f959cd9b58d6f30527a",
+    "environment": "macOS Apple Silicon，在独立检出的功能源码上运行单元测试和签名打包版桌面测试，使用临时资料目录。",
+    "checks": [
+      {
+        "guideId": "zip-restore-directory",
+        "stepIds": [
+          "parts-directory",
+          "output-password",
+          "run-check"
+        ],
+        "result": "passed",
+        "evidence": "在打包应用选择分片目录，先核对默认路径，再指定父目录。预览后占用同名目录，实际还原自动顺延，校验了新文件散列和原目录中的文件。"
+      },
+      {
+        "guideId": "zip-restore-directory",
+        "stepIds": [
+          "recover-failure"
+        ],
+        "result": "passed",
+        "evidence": "还原用例覆盖错密码、缺片、损坏分片和失败清理。修正密码后在原输出位置重试成功，同时重试的结果得以保留。"
+      },
+      {
+        "guideId": "zip-restore-clipboard",
+        "stepIds": [
+          "collect",
+          "repair"
+        ],
+        "result": "passed",
+        "evidence": "在打包应用通过剪贴板乱序加入十个分片，验证重复跳过、替换、混包识别和移除后继续还原。"
+      },
+      {
+        "guideId": "zip-restore-clipboard",
+        "stepIds": [
+          "output-password",
+          "check"
+        ],
+        "result": "passed",
+        "evidence": "复用目录还原使用过的父目录。输错密码后分片仍在，重试写入 restored (3)，核对了文件散列、结果路径及复制到剪贴板的路径。"
+      }
+    ],
+    "knownGaps": [
+      "本次发布提供 macOS Apple Silicon 安装包。Windows 原生还原流程未在本机验收。"
+    ]
+  },
+  "version": "0.1.37",
+  "tag": "v0.1.37",
+  "sourceSha": "01c83fc91ec2b741f3cc98c9bbe363771fa4df86",
+  "publication": "pending"
+}
