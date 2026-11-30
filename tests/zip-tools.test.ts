@@ -67,12 +67,65 @@ test('多片归档保留中文、二进制、隐藏文件和空目录；密码�
   await expect(decryptPath(parts, '错误')).rejects.toThrow('密码错误');
   await expect(fs.stat(path.join(parts, 'restored'))).rejects.toMatchObject({ code: 'ENOENT' });
   const output = await decryptPath(parts, password);
+  expect(path.basename(output)).toBe('restored');
   await assertSame(source, path.join(output, '示例'));
   await expect(encryptPath(source, password)).rejects.toThrow('已存在');
-  await expect(decryptPath(parts, password)).rejects.toThrow('已存在');
-  await fs.rm(output, { recursive: true });
+  await fs.writeFile(path.join(output, '示例', '正文.txt'), '上次还原后编辑的内容');
+  const next = await decryptPath(parts, password);
+  expect(next).toBe(path.join(path.dirname(output), 'restored (2)'));
+  expect(await fs.readFile(path.join(next, '示例', '正文.txt'), 'utf8')).toBe(
+    '你好，ZIP 文本归档。',
+  );
+  expect(await fs.readFile(path.join(output, '示例', '正文.txt'), 'utf8')).toBe(
+    '上次还原后编辑的内容',
+  );
   await fs.rename(path.join(parts, files[0]), path.join(parts, 'wrong.txt'));
   await expect(decryptPath(parts, password)).rejects.toThrow('缺失或命名');
+});
+test('并发还原各用一个空闲编号，跳过同名文件、空目录和失效链接', async () => {
+  const root = await temporary();
+  await fs.copyFile('tests/fixtures/zip-text/legacy-part.txt', path.join(root, 'part-000001.txt'));
+  await fs.writeFile(path.join(root, 'restored'), '保留');
+  await fs.mkdir(path.join(root, 'restored (2)'));
+  const link = path.join(root, 'restored (4)');
+  const missing = path.join(root, '不存在');
+  await fs.symlink(missing, link);
+  const outputs = await Promise.all([
+    decryptPath(root, 'fixture-only-测试'),
+    decryptPath(root, 'fixture-only-测试'),
+  ]);
+  expect(outputs.map((output) => path.basename(output)).sort()).toEqual([
+    'restored (3)',
+    'restored (5)',
+  ]);
+  expect(await fs.readFile(path.join(root, 'restored'), 'utf8')).toBe('保留');
+  expect(await fs.readdir(path.join(root, 'restored (2)'))).toEqual([]);
+  expect(await fs.readlink(link)).toBe(missing);
+});
+test('后台清理失败的还原目录时，保留同时重试的结果', async () => {
+  const root = await temporary();
+  await fs.copyFile('tests/fixtures/zip-text/legacy-part.txt', path.join(root, 'part-000001.txt'));
+  const owned = new Set<string>();
+  await expect(
+    decryptPath(
+      root,
+      'fixture-only-测试',
+      '',
+      ({ phase }) => {
+        if (phase === '解压文件') throw new Error('写入中断');
+      },
+      (filename) => {
+        owned.add(filename);
+        return 'cleanup-on-error';
+      },
+    ),
+  ).rejects.toThrow('写入中断');
+
+  const retry = await decryptPath(root, 'fixture-only-测试');
+  for (const filename of owned) await fs.rm(filename, { recursive: true, force: true });
+  expect(await fs.readFile(path.join(retry, '互通样例', '说明.txt'), 'utf8')).toBe(
+    '来自原 Python 工具的兼容样例。\n',
+  );
 });
 test('ZIP 输入仍作为普通文件；磁盘仅接受单个末尾 NUL，不自动去除空白', async () => {
   const root = await temporary(),
@@ -134,6 +187,15 @@ test('拒绝符号链接、跨平台大小写冲突和非法文件名', async ()
 
 test('已通过 GCM 认证的恶意 ZIP 路径、链接、重复项和 CRC 损坏仍拒绝且清理输出', async () => {
   const root = await temporary();
+  const worker = path.join(root, 'zip-worker.cjs');
+  await build({
+    entryPoints: ['tools/zip-text/main/worker.ts'],
+    outfile: worker,
+    bundle: true,
+    platform: 'node',
+    format: 'cjs',
+    target: 'node24',
+  });
   const archive = async (duplicate = false) => {
     const zip = new yazl.ZipFile(),
       chunks: Buffer[] = [];
@@ -190,8 +252,21 @@ test('已通过 GCM 认证的恶意 ZIP 路径、链接、重复项和 CRC 损�
       cipher.getAuthTag(),
     ]).toString('base64');
     await fs.writeFile(path.join(parts, 'part-000001.txt'), encoded);
-    await expect(decryptPath(parts, 'test')).rejects.toThrow();
-    expect(await fs.readdir(parts)).toEqual(['part-000001.txt']);
+    await fs.mkdir(path.join(parts, 'restored'));
+    await fs.writeFile(path.join(parts, 'restored', '旧文件'), '保留');
+    await expect(
+      runToolWorker(
+        worker,
+        {
+          type: 'restore',
+          settings: { source: parts, outputDir: '', partSizeMB: 1 },
+          password: 'test',
+        },
+        () => {},
+      ),
+    ).rejects.toThrow(name === 'crc' ? /校验失败/ : undefined);
+    expect((await fs.readdir(parts)).sort()).toEqual(['part-000001.txt', 'restored']);
+    expect(await fs.readFile(path.join(parts, 'restored', '旧文件'), 'utf8')).toBe('保留');
   }
   await expect(fs.stat(path.join(root, 'x.txt'))).rejects.toMatchObject({ code: 'ENOENT' });
 });

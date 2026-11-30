@@ -12,7 +12,8 @@ import type { ToolProgress } from '../../../src/tool-types';
 export const MAX_TEXT_SIZE = 200_000_000;
 const HEADER_SIZE = 37;
 export type Report = (value: ToolProgress) => void;
-export type Own = (filename: string) => void;
+/** The runner keeps a failed restore's directory name reserved until it finishes cleanup. */
+export type Own = (filename: string) => 'cleanup-on-error' | void;
 const quiet: Report = () => {};
 const noOwner: Own = () => {};
 async function readExactly(file: fs.FileHandle, size: number, position: number) {
@@ -237,12 +238,33 @@ export function decodePart(encoded: Buffer) {
 async function outputParent(selected: string, fallback: string) {
   return selected ? ordinaryPath(selected, true) : fallback;
 }
-async function refuseExisting(output: string) {
-  const exists = await fs.lstat(output).catch((error: NodeJS.ErrnoException) => {
-    if (error.code === 'ENOENT') return null;
+async function pathExists(output: string) {
+  try {
+    await fs.lstat(output);
+    return true;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
     throw error;
-  });
-  if (exists) throw new Error(`目标目录已存在，请选择其他输出位置：${output}`);
+  }
+}
+async function nextRestoreDirectory(parent: string, mode: 'preview' | 'create') {
+  for (let number = 1; ; number++) {
+    const name = number === 1 ? 'restored' : `restored (${number})`;
+    const output = path.join(parent, name);
+    if (mode === 'preview') {
+      if (!(await pathExists(output))) return output;
+      continue;
+    }
+    try {
+      await fs.mkdir(output, { mode: 0o700 });
+      return output;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+    }
+  }
+}
+export async function previewRestoreOutput(parent: string) {
+  return nextRestoreDirectory(await ordinaryPath(parent, true), 'preview');
 }
 export async function encryptPath(
   input: string,
@@ -261,7 +283,7 @@ export async function encryptPath(
     await outputParent(outputDir, path.dirname(source)),
     `${path.basename(source)}.txtparts`,
   );
-  await refuseExisting(output);
+  if (await pathExists(output)) throw new Error(`目标目录已存在，请选择其他输出位置：${output}`);
   const salt = randomBytes(16),
     archive = randomBytes(8),
     secret = key(password, salt);
@@ -331,9 +353,10 @@ async function entriesFor(zip: yauzl.ZipFile) {
     zip.readEntry();
   });
 }
-async function extractZip(filename: string, output: string, report: Report, own: Own) {
+async function extractZip(filename: string, parent: string, report: Report, own: Own) {
   const zip = await openZip(filename);
-  let created = false;
+  let output: string | undefined;
+  let ownerCleansOutput = false;
   try {
     const entries = await entriesFor(zip),
       names = new Set<string>();
@@ -354,9 +377,8 @@ async function extractZip(filename: string, output: string, report: Report, own:
       for (let i = 1; i < parts.length; i++)
         if (fileNames.has(parts.slice(0, i).join('/'))) throw new Error('ZIP 文件与目录路径冲突。');
     }
-    await fs.mkdir(output, { mode: 0o700 });
-    created = true;
-    own(output);
+    output = await nextRestoreDirectory(parent, 'create');
+    ownerCleansOutput = own(output) === 'cleanup-on-error';
     const total = entries.reduce((sum, entry) => sum + entry.uncompressedSize, 0);
     let processed = 0;
     report({ phase: '解压文件', processed, total });
@@ -383,8 +405,9 @@ async function extractZip(filename: string, output: string, report: Report, own:
       if (checksum !== entry.crc32) throw new Error(`ZIP 文件校验失败：${entry.fileName}`);
     }
     report({ phase: '解压文件', processed, total: processed });
+    return output;
   } catch (error) {
-    if (created) await fs.rm(output, { recursive: true, force: true });
+    if (output && !ownerCleansOutput) await fs.rm(output, { recursive: true, force: true });
     throw error;
   } finally {
     zip.close();
@@ -398,8 +421,7 @@ export async function decryptPath(
   own: Own = noOwner,
 ) {
   const source = await ordinaryPath(input, true);
-  const output = path.join(await outputParent(outputDir, source), 'restored');
-  await refuseExisting(output);
+  const parent = await outputParent(outputDir, source);
   const names = (await fs.readdir(source))
     .filter((name) => name.toLowerCase().endsWith('.txt'))
     .sort();
@@ -468,8 +490,7 @@ export async function decryptPath(
     } finally {
       await file.close();
     }
-    await extractZip(zipPath, output, report, own);
-    return output;
+    return await extractZip(zipPath, parent, report, own);
   } finally {
     secret?.fill(0);
     await fs.rm(temporary, { recursive: true, force: true });

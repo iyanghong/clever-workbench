@@ -209,7 +209,7 @@ test('粘贴快捷键保留路径、密码、搜索及其他页面的普通文�
 
 test('工具收藏、后台运行与退出保护、目录及剪贴板还原', async ({}, info) => {
   test.setTimeout(120000);
-  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'workbench-tools-ui-'));
+  const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'workbench-tools-ui-')));
   await fs.mkdir(path.join(root, 'data'));
   const env: Record<string, string> = {
     ...process.env,
@@ -217,11 +217,9 @@ test('工具收藏、后台运行与退出保护、目录及剪贴板还原', as
   };
   delete env.ELECTRON_RUN_AS_NODE;
   const source = path.join(root, '待归档'),
-    restoreParent = path.join(root, '目录还原'),
-    pasteParent = path.join(root, '粘贴还原');
+    restoreParent = path.join(root, '还原结果');
   await fs.mkdir(source);
   await fs.mkdir(restoreParent);
-  await fs.mkdir(pasteParent);
   const content = randomBytes(32_000_000);
   await fs.writeFile(path.join(source, '二进制.bin'), content);
   await fs.mkdir(path.join(source, '空目录'));
@@ -266,14 +264,24 @@ test('工具收藏、后台运行与退出保护、目录及剪贴板还原', as
     await expect(page.getByLabel('设置归档密码', { exact: true })).toHaveValue('');
     await page.getByRole('tab', { name: '目录还原', exact: true }).click();
     await page.getByLabel('文本分片目录', { exact: true }).fill(packed.output);
+    const outputPreview = page.locator('#zip-output-hint code');
+    await expect(outputPreview).toHaveText(path.join(packed.output, 'restored'));
     await page.getByLabel('输出位置', { exact: true }).fill(restoreParent);
+    const previous = path.join(restoreParent, 'restored');
+    const directoryResult = path.join(restoreParent, 'restored (2)');
+    const pasteResult = path.join(restoreParent, 'restored (3)');
+    await expect(outputPreview).toHaveText(previous);
+    // Another writer takes the previewed name before the user starts the restore.
+    await fs.mkdir(previous);
+    await fs.writeFile(path.join(previous, '已有文件'), '保留');
     await page.getByLabel('归档密码', { exact: true }).fill('归档-secret');
     await page.getByRole('button', { name: '开始还原', exact: true }).click();
     await idle(page);
     expect((await state(page)).error).toBe('');
-    expect(
-      checksum(await fs.readFile(path.join(restoreParent, 'restored', '待归档', '二进制.bin'))),
-    ).toBe(checksum(content));
+    await expect(page.locator('.tool-result code')).toHaveText(directoryResult);
+    expect(checksum(await fs.readFile(path.join(directoryResult, '待归档', '二进制.bin')))).toBe(
+      checksum(content),
+    );
     await page.getByRole('tab', { name: '剪贴板还原', exact: true }).click();
     const encoded = await fs.readFile(path.join(packed.output, 'part-000001.txt'), 'utf8');
     await app.evaluate(({ clipboard }, text) => clipboard.writeText(text), ` \n${encoded}\n `);
@@ -287,20 +295,28 @@ test('工具收藏、后台运行与退出保护、目录及剪贴板还原', as
     await sidebar(page, '工作台').click();
     await page.getByRole('button', { name: '打开常用工具 ZIP 文本归档', exact: true }).click();
     await expect(page.getByText(/已收齐 1 片/)).toBeVisible();
-    await page.getByLabel('输出位置', { exact: true }).fill(pasteParent);
+    await expect(page.getByLabel('输出位置', { exact: true })).toHaveValue(restoreParent);
+    await expect(outputPreview).toHaveText(pasteResult);
     await page.getByLabel('归档密码', { exact: true }).fill('wrong');
     await page.getByRole('button', { name: '开始还原', exact: true }).click();
     await idle(page);
     expect((await state(page)).parts).toHaveLength(1);
     await expect(page.getByRole('alert')).toContainText('密码错误');
+    await expect(fs.lstat(pasteResult)).rejects.toMatchObject({ code: 'ENOENT' });
     await page.getByLabel('归档密码', { exact: true }).fill('归档-secret');
     await page.getByRole('button', { name: '开始还原', exact: true }).click();
     await idle(page);
     expect((await state(page)).error).toBe('');
     expect((await state(page)).parts).toHaveLength(0);
-    expect(
-      checksum(await fs.readFile(path.join(pasteParent, 'restored', '待归档', '二进制.bin'))),
-    ).toBe(checksum(content));
+    await expect(page.locator('.tool-result code')).toHaveText(pasteResult);
+    await page.getByRole('button', { name: '复制输出路径', exact: true }).click();
+    await expect
+      .poll(() => app.evaluate(({ clipboard }) => clipboard.readText()))
+      .toBe(pasteResult);
+    expect(await fs.readFile(path.join(previous, '已有文件'), 'utf8')).toBe('保留');
+    expect(checksum(await fs.readFile(path.join(pasteResult, '待归档', '二进制.bin')))).toBe(
+      checksum(content),
+    );
     await page.evaluate(() => window.desktop.mutate({ type: 'settings', theme: 'dark' }));
     await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
     await expect
@@ -309,6 +325,7 @@ test('工具收藏、后台运行与退出保护、目录及剪贴板还原', as
       )
       .toBe('rgb(28, 32, 38)');
     await page.setViewportSize({ width: 850, height: 740 });
+    await expect(outputPreview).toHaveText(path.join(restoreParent, 'restored (4)'));
     await page.screenshot({ path: info.outputPath('zip-dark-narrow.png') });
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(
       true,
@@ -322,7 +339,7 @@ test('工具收藏、后台运行与退出保护、目录及剪贴板还原', as
       page.getByRole('button', { name: '打开常用工具 ZIP 文本归档', exact: true }),
     ).toBeVisible();
     await page.getByRole('button', { name: '打开常用工具 ZIP 文本归档', exact: true }).click();
-    await expect(page.getByLabel('输出位置', { exact: true })).toHaveValue(pasteParent);
+    await expect(page.getByLabel('输出位置', { exact: true })).toHaveValue(restoreParent);
     expect((await state(page)).parts).toHaveLength(0);
   } finally {
     await idle(page).catch(() => {});

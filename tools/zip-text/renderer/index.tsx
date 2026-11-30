@@ -87,8 +87,14 @@ export default function ZipTextPage({ registerFlush }: ToolPageProps) {
   const [visibleCommits, setVisibleCommits] = useState(200),
     [visibleParts, setVisibleParts] = useState(200);
   const [visibleFiles, setVisibleFiles] = useState(200);
+  const [restoreOutputPreview, setRestoreOutputPreview] = useState('');
   const packing = draft.mode === 'pack' || draft.mode === 'git';
   const busy = sending || !!state?.busy;
+  const restoring =
+    state?.busy && (state.operation === 'restore' || state.operation === 'paste.restore');
+  const restoreParent = packing
+    ? ''
+    : draft.outputDir || (draft.mode === 'restore' ? draft.source : '');
   const pasteShortcut = window.desktop.platform === 'darwin' ? '⌘V' : 'Ctrl+V';
   const update = (patch: Partial<Draft>) =>
     setDraft((current) => {
@@ -216,6 +222,21 @@ export default function ZipTextPage({ registerFlush }: ToolPageProps) {
     );
     return () => clearTimeout(timer);
   }, [selectedKey, draft.source, draft.mode]);
+  useEffect(() => {
+    setRestoreOutputPreview('');
+    if (!restoreParent || restoring) return;
+    let active = true;
+    const timer = setTimeout(async () => {
+      const result = await window.desktop.tools
+        .command('zip-text', { type: 'restore.previewOutput', parent: restoreParent })
+        .catch(() => null);
+      if (active) setRestoreOutputPreview(result?.restoreOutputPreview ?? '');
+    }, 200);
+    return () => {
+      active = false;
+      clearTimeout(timer);
+    };
+  }, [restoreParent, restoring, state?.output]);
   async function choose(kind: 'file' | 'directory' | 'output') {
     try {
       const selected = await window.desktop.tools.choosePath(kind);
@@ -785,6 +806,7 @@ export default function ZipTextPage({ registerFlush }: ToolPageProps) {
                 <div className="tool-path">
                   <Input
                     id="zip-output"
+                    aria-describedby="zip-output-hint"
                     value={draft.outputDir}
                     placeholder={
                       draft.mode === 'paste'
@@ -806,11 +828,21 @@ export default function ZipTextPage({ registerFlush }: ToolPageProps) {
                   </Button>
                 </div>
               </div>
-              <p className="tool-hint">
-                {packing
-                  ? '在输出位置新建“原名称.txtparts”；留空则保存到源文件或目录旁。'
-                  : '在输出位置新建 restored；目录还原留空则保存到分片目录内。'}{' '}
-                已有目标目录不会被覆盖。
+              <p className="tool-hint" id="zip-output-hint">
+                {packing ? (
+                  '在输出位置新建“原名称.txtparts”；留空则保存到源文件或目录旁。已有目标目录不会被覆盖。'
+                ) : (
+                  <>
+                    {restoreOutputPreview ? (
+                      <>
+                        预计保存到 <code>{restoreOutputPreview}</code>。
+                      </>
+                    ) : (
+                      '还原时新建 restored 文件夹。'
+                    )}
+                    名称已占用时自动编号，保留已有文件。
+                  </>
+                )}
               </p>
               {packing && (
                 <div className="tool-field tool-part-size">

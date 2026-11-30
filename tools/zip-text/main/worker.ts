@@ -83,9 +83,10 @@ if (parentPort) {
       port.postMessage({ type: 'progress', progress });
     }
   };
-  void executeZipWork(workerData as ZipWork, report, (filename) =>
-    port.postMessage({ type: 'owned', filename }),
-  )
+  void executeZipWork(workerData as ZipWork, report, (filename) => {
+    port.postMessage({ type: 'owned', filename });
+    return 'cleanup-on-error';
+  })
     .then(
       (result) => port.postMessage({ type: 'result', result }),
       (error) =>

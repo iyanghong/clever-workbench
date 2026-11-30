@@ -102,6 +102,9 @@
 .tool-hint {
   margin: -7px 0 var(--space-5);
 }
+.tool-hint code {
+  overflow-wrap: anywhere;
+}
 .tool-field .tool-hint {
   margin: 0;
 }

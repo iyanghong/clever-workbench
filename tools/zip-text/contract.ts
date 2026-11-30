@@ -41,6 +41,7 @@ export type State = {
   error: string;
   notice: string;
   output: string;
+  restoreOutputPreview?: string;
   settings: ZipSettings;
   parts: TextPart[];
   partsReady: boolean;
@@ -54,6 +55,7 @@ export type Command =
   | { type: 'settings'; value: ZipSettings }
   | { type: 'pack'; settings: ZipSettings; password: string; commits?: string[] }
   | { type: 'restore'; settings: ZipSettings; password: string }
+  | { type: 'restore.previewOutput'; parent: string }
   | { type: 'paste.restore'; settings: ZipSettings; password: string }
   | { type: 'paste.capture'; replaceId?: string }
   | { type: 'paste.remove'; id: string }

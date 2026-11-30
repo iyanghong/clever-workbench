@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "kind": "feature",
   "id": "zip-restore-clipboard",
-  "revision": 1,
+  "revision": 2,
   "title": "从剪贴板收集 TXT 分片并还原",
   "platforms": ["darwin", "win32"],
   "placements": ["tools", "zip-text-archive"],
@@ -32,7 +32,7 @@
       "id": "output-password",
       "title": "选择输出并输入归档密码",
       "action": "看到“已收齐”后，在“输出位置”选择可写目录，在“归档密码”填写原密码，再点击“开始还原”。",
-      "expectedResult": "输出位置新建 restored 目录，已有同名目标不会被覆盖；密码只用于本次任务，不保存。密码错误会显示失败，已收集分片保留，可修正后重试。"
+      "expectedResult": "输出位置下方会显示预计保存路径。默认新建 restored，名称已占用时依次尝试 restored (2)、restored (3)，直到找到空闲名称。密码仅用于本次还原。输错密码后，已收集的分片会保留，可重新输入密码重试。"
     },
     {
       "id": "check",
@@ -41,7 +41,7 @@
       "expectedResult": "成功时得到原始文件，已收集分片从本次工具状态清除；切页后任务继续，处理中退出应用会被阻止。"
     }
   ],
-  "completion": "同一归档的有效分片已经还原到新的 restored 目录，文件内容正确，已有目录未被覆盖。",
+  "completion": "从“本次结果”打开新建的文件夹，可以看到这批分片还原出的文件。以往的还原结果仍在原处。",
   "faq": {
     "items": [
       {

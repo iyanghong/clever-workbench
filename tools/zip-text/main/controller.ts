@@ -16,6 +16,7 @@ import { collectionStatus } from './clipboard-parts';
 import { runToolWorker } from '../../../electron/tools/runner';
 import type { ZipWork } from './worker';
 import { validateZipSettings } from './zip-validation';
+import { previewRestoreOutput } from './zip-archive';
 
 export class Controller {
   private temporary: string | null = null;
@@ -114,8 +115,14 @@ export class Controller {
   command(input: unknown) {
     if (!input || typeof input !== 'object' || !('type' in input) || typeof input.type !== 'string')
       throw new Error('工具操作无效。');
-    if (this.busy) throw new Error('当前工具仍在处理，请完成后再操作。');
     const command = input as ZipCommand;
+    if (command.type === 'restore.previewOutput') {
+      return previewRestoreOutput(command.parent).then((restoreOutputPreview) => ({
+        ...this.snapshot(),
+        restoreOutputPreview,
+      }));
+    }
+    if (this.busy) throw new Error('当前工具仍在处理，请完成后再操作。');
     if (command.type !== 'settings') this.state.notice = '';
     const source = (value: unknown) => {
       if (
