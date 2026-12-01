@@ -72,5 +72,10 @@
   "version": "0.1.37",
   "tag": "v0.1.37",
   "sourceSha": "01c83fc91ec2b741f3cc98c9bbe363771fa4df86",
-  "publication": "pending"
+  "publication": "published",
+  "publicationEvidence": {
+    "releaseId": 463217437,
+    "publishedAt": "2026-11-30T10:34:29Z",
+    "releaseSha": "233d3aa8ed92c7a6c28f6213db14ec3546cf65f8"
+  }
 }

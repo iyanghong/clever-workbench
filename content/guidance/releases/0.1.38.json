@@ -1,0 +1,77 @@
+{
+  "schemaVersion": 1,
+  "kind": "release",
+  "operationChange": "changed",
+  "summary": "技术文档支持单篇导出 PDF、Word 和 Markdown。编辑区把归属字段收进“文档属性”，为正文留出更多空间。",
+  "changes": [
+    {
+      "id": "export-one-document",
+      "summary": "打开一篇通用或系统文档，点击右上角的“导出文档”，选择 PDF、Word 或 Markdown。工作台先保存当前编辑和正在导入的图片，再将标题、正文和本地图片写入一个文件。",
+      "guideIds": [
+        "documents-and-editor"
+      ]
+    },
+    {
+      "id": "simplify-document-editor",
+      "summary": "标题下方显示当前归属和保存状态。展开“文档属性”可调整系统、项目、环境或资源，也可查看创建日期。正文上方可插图、设置格式，或切换到等宽字体的 Markdown 源码。",
+      "guideIds": [
+        "documents-and-editor"
+      ]
+    }
+  ],
+  "review": {
+    "status": "completed-with-gaps",
+    "reviewer": "Codex（本机自动化桌面核对）",
+    "checkedAt": "2026-12-01T21:38:59+08:00",
+    "source": "9e2935e8fc6f7c75d5428ad2a5326e3780cefade",
+    "environment": "macOS Apple Silicon，使用独立检出的功能源码、签名打包应用和临时资料目录。桌面测试使用模拟钥匙串和自动选择的测试文件路径。",
+    "checks": [
+      {
+        "guideId": "documents-and-editor",
+        "stepIds": [
+          "export"
+        ],
+        "result": "passed",
+        "evidence": "从普通和专注模式导出，等待图片导入后核对 Markdown 的内嵌图片、Word 的正文与图片以及 PDF 的文件签名与图片。取消和保存失败时，目标文件保持完好。"
+      },
+      {
+        "guideId": "documents-and-editor",
+        "stepIds": [
+          "create",
+          "write",
+          "scope",
+          "search",
+          "system",
+          "context",
+          "return"
+        ],
+        "result": "passed",
+        "evidence": "新建通用和系统文档，按范围和正文查找记录，从资源详情创建文档并返回关联台账。在宽窄窗口展开属性，检查系统、项目、环境和资源字段，验证系统归属调整和重启后的正文。"
+      },
+      {
+        "guideId": "documents-and-editor",
+        "stepIds": [
+          "focus",
+          "outline"
+        ],
+        "result": "passed",
+        "evidence": "验证专注模式的进入与退出、键盘操作、大纲弹出、左侧和右侧布局切换及重启后记住布局。核对标题与正文及 Markdown 源码的左边距。"
+      },
+      {
+        "guideId": "documents-and-editor",
+        "stepIds": [
+          "retry"
+        ],
+        "result": "passed",
+        "evidence": "导入缺失图片引用后观察到保存失败，点击重试仍保留输入。修正引用后重新保存，读回了修正后的文档正文。"
+      }
+    ],
+    "knownGaps": [
+      "本次发布提供 macOS Apple Silicon 安装包。Windows 桌面操作未做本机实测。"
+    ]
+  },
+  "version": "0.1.38",
+  "tag": "v0.1.38",
+  "sourceSha": "83379d1ed84c79ad805fa18fd4e76b9b464dbbe3",
+  "publication": "pending"
+}
