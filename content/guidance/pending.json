@@ -2,71 +2,72 @@
   "schemaVersion": 1,
   "kind": "release-draft",
   "operationChange": "changed",
-  "summary": "ZIP 文本归档还原时会自动给同名结果目录编号，同一个输出位置可以反复使用。",
+  "summary": "技术文档支持单篇导出 PDF、Word 和 Markdown。编辑区把归属字段收进“文档属性”，为正文留出更多空间。",
   "changes": [
     {
-      "id": "number-restore-directories",
-      "summary": "在“工具 → ZIP 文本归档”使用“目录还原”或“剪贴板还原”时，第一次保存到 restored。如果名称已被占用，依次使用 restored (2)、restored (3) 等空闲名称，以前的文件会保留。",
+      "id": "export-one-document",
+      "summary": "打开一篇通用或系统文档，点击右上角的“导出文档”，选择 PDF、Word 或 Markdown。工作台先保存当前编辑和正在导入的图片，再将标题、正文和本地图片写入一个文件。",
       "guideIds": [
-        "zip-restore-directory",
-        "zip-restore-clipboard"
+        "documents-and-editor"
       ]
     },
     {
-      "id": "show-restore-destination",
-      "summary": "在“输出位置”下方可查看预计保存路径。还原完成后，可在“本次结果”打开实际保存的文件夹或复制路径。",
+      "id": "simplify-document-editor",
+      "summary": "标题下方显示当前归属和保存状态。展开“文档属性”可调整系统、项目、环境或资源，也可查看创建日期。正文上方可插图、设置格式，或切换到等宽字体的 Markdown 源码。",
       "guideIds": [
-        "zip-restore-directory",
-        "zip-restore-clipboard"
+        "documents-and-editor"
       ]
     }
   ],
   "review": {
     "status": "completed-with-gaps",
     "reviewer": "Codex（本机自动化桌面核对）",
-    "checkedAt": "2026-11-30T17:47:03+08:00",
-    "source": "a9e5dba499335c90f4009f959cd9b58d6f30527a",
-    "environment": "macOS Apple Silicon，在独立检出的功能源码上运行单元测试和签名打包版桌面测试，使用临时资料目录。",
+    "checkedAt": "2026-12-01T21:38:59+08:00",
+    "source": "9e2935e8fc6f7c75d5428ad2a5326e3780cefade",
+    "environment": "macOS Apple Silicon，使用独立检出的功能源码、签名打包应用和临时资料目录。桌面测试使用模拟钥匙串和自动选择的测试文件路径。",
     "checks": [
       {
-        "guideId": "zip-restore-directory",
+        "guideId": "documents-and-editor",
         "stepIds": [
-          "parts-directory",
-          "output-password",
-          "run-check"
+          "export"
         ],
         "result": "passed",
-        "evidence": "在打包应用选择分片目录，先核对默认路径，再指定父目录。预览后占用同名目录，实际还原自动顺延，校验了新文件散列和原目录中的文件。"
+        "evidence": "从普通和专注模式导出，等待图片导入后核对 Markdown 的内嵌图片、Word 的正文与图片以及 PDF 的文件签名与图片。取消和保存失败时，目标文件保持完好。"
       },
       {
-        "guideId": "zip-restore-directory",
+        "guideId": "documents-and-editor",
         "stepIds": [
-          "recover-failure"
+          "create",
+          "write",
+          "scope",
+          "search",
+          "system",
+          "context",
+          "return"
         ],
         "result": "passed",
-        "evidence": "还原用例覆盖错密码、缺片、损坏分片和失败清理。修正密码后在原输出位置重试成功，同时重试的结果得以保留。"
+        "evidence": "新建通用和系统文档，按范围和正文查找记录，从资源详情创建文档并返回关联台账。在宽窄窗口展开属性，检查系统、项目、环境和资源字段，验证系统归属调整和重启后的正文。"
       },
       {
-        "guideId": "zip-restore-clipboard",
+        "guideId": "documents-and-editor",
         "stepIds": [
-          "collect",
-          "repair"
+          "focus",
+          "outline"
         ],
         "result": "passed",
-        "evidence": "在打包应用通过剪贴板乱序加入十个分片，验证重复跳过、替换、混包识别和移除后继续还原。"
+        "evidence": "验证专注模式的进入与退出、键盘操作、大纲弹出、左侧和右侧布局切换及重启后记住布局。核对标题与正文及 Markdown 源码的左边距。"
       },
       {
-        "guideId": "zip-restore-clipboard",
+        "guideId": "documents-and-editor",
         "stepIds": [
-          "output-password",
-          "check"
+          "retry"
         ],
         "result": "passed",
-        "evidence": "复用目录还原使用过的父目录。输错密码后分片仍在，重试写入 restored (3)，核对了文件散列、结果路径及复制到剪贴板的路径。"
+        "evidence": "导入缺失图片引用后观察到保存失败，点击重试仍保留输入。修正引用后重新保存，读回了修正后的文档正文。"
       }
     ],
     "knownGaps": [
-      "本次发布提供 macOS Apple Silicon 安装包。Windows 原生还原流程未在本机验收。"
+      "本次发布提供 macOS Apple Silicon 安装包。Windows 桌面操作未做本机实测。"
     ]
   }
 }
