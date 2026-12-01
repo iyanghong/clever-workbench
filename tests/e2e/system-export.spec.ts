@@ -207,6 +207,143 @@ function readZip(output: string) {
   });
 }
 
+test('技术文档单篇导出等待编辑和图片，三种格式可在普通和专注模式使用', async ({}, info) => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'workbench-document-export-'));
+  const output = info.outputPath('exports');
+  await fs.mkdir(output, { recursive: true });
+  const imagePath = path.join(directory, '现场.png');
+  await fs.copyFile('build/icon.iconset/icon_128x128.png', imagePath);
+  const env: Record<string, string> = { ...process.env, CLEVER_WORKBENCH_DATA_DIR: directory };
+  delete env.ELECTRON_RUN_AS_NODE;
+  const app = await electron.launch({ args: ['.'], env });
+  try {
+    const page = await app.firstWindow();
+    await page.emulateMedia({ colorScheme: 'light', reducedMotion: 'reduce' });
+    const dialogs = await app.evaluateHandle(
+      ({ dialog }, { output, imagePath }) => {
+        const state = { cancel: false, names: [] as string[], finishImage: () => {} };
+        dialog.showOpenDialog = (() =>
+          new Promise((resolve) => {
+            state.finishImage = () => resolve({ canceled: false, filePaths: [imagePath] });
+          })) as typeof dialog.showOpenDialog;
+        dialog.showSaveDialog = (async (_window, options) => {
+          state.names.push(String(options.defaultPath));
+          return { canceled: state.cancel, filePath: `${output}/${options.defaultPath}` };
+        }) as typeof dialog.showSaveDialog;
+        return state;
+      },
+      { output, imagePath },
+    );
+    const otherId = await page.evaluate(async () => {
+      const api = window.desktop;
+      const systemId = (await api.mutate({ type: 'system.save', name: '关联平台' })).createdId!;
+      const id = (await api.mutate({ type: 'document.create', context: { systemId } })).createdId!;
+      await api.mutate({
+        ...(await api.document(id)),
+        type: 'document.edit',
+        title: '系统运行手册',
+        markdown: '另一篇文档独有的内容',
+      });
+      return id;
+    });
+    await page.getByRole('menuitem', { name: '文档', exact: true }).click();
+    await page.getByRole('button', { name: '新建文档', exact: true }).click();
+    await page.getByLabel('文档标题').fill('巡检/记录');
+    await page.getByRole('button', { name: 'Markdown 源码', exact: true }).click();
+    const source = page.getByLabel('Markdown 源码内容');
+    await source.fill(
+      '## 复核结果\n\n已完成复核。\n\n| 项目 | 状态 |\n| --- | --- |\n| 接口 | 正常 |\n\n```sh\ncheck-status\n```',
+    );
+    await source.press('ControlOrMeta+End');
+    await page.getByRole('button', { name: '插入图片', exact: true }).click();
+    const trigger = page.getByRole('button', { name: '导出文档', exact: true });
+    try {
+      await trigger.click();
+      await page.getByRole('menuitem', { name: 'Markdown', exact: true }).click();
+      await expect(page.getByRole('button', { name: /正在导出/ })).toBeVisible();
+      expect(await dialogs.evaluate((state) => state.names)).toEqual([]);
+    } finally {
+      await dialogs.evaluate((state) => state.finishImage());
+    }
+    await expect(page.getByText('已导出 Markdown 文件', { exact: true })).toBeVisible();
+    const markdownPath = path.join(output, '巡检_记录.md');
+    const markdown = await fs.readFile(markdownPath, 'utf8');
+    for (const text of [
+      '# 巡检/记录',
+      '## 复核结果',
+      '| 接口 | 正常 |',
+      'check-status',
+      'data:image/png;base64,',
+    ])
+      expect(markdown).toContain(text);
+    expect(markdown).not.toMatch(/workbench-asset:|另一篇文档独有的内容|关联平台/);
+
+    await page.getByRole('button', { name: '专注编辑', exact: true }).click();
+    await page.setViewportSize({ width: 820, height: 640 });
+    await page.emulateMedia({ colorScheme: 'dark', reducedMotion: 'reduce', contrast: 'more' });
+    await trigger.focus();
+    await page.keyboard.press('ArrowDown');
+    const pdfItem = page.getByRole('menuitem', { name: 'PDF', exact: true });
+    await expect(pdfItem).toBeFocused();
+    await expect(pdfItem).toBeInViewport();
+    await page.keyboard.press('Escape');
+    await expect(trigger).toBeFocused();
+    await page.keyboard.press('Enter');
+    await expect(pdfItem).toBeFocused();
+    await page.keyboard.press('ArrowDown');
+    await expect(page.getByRole('menuitem', { name: 'Word', exact: true })).toBeFocused();
+    await page.keyboard.press('Enter');
+    await expect(page.getByText('已导出 Word 文件', { exact: true })).toBeVisible();
+    const word = await readZip(path.join(output, '巡检_记录.docx'));
+    const xml = word.get('word/document.xml')!.toString();
+    for (const text of ['巡检/记录', '复核结果', 'check-status', '<w:tbl>', '<w:drawing>'])
+      expect(xml).toContain(text);
+    expect([...word.keys()].some((name) => name.startsWith('word/media/'))).toBe(true);
+    expect(xml).not.toContain('另一篇文档独有的内容');
+    await trigger.click();
+    await pdfItem.click();
+    await expect(page.getByText('已导出 PDF 文件', { exact: true })).toBeVisible();
+    const pdf = await fs.readFile(path.join(output, '巡检_记录.pdf'));
+    expect(pdf.subarray(0, 5).toString()).toBe('%PDF-');
+    expect(pdf.toString('latin1')).toContain('/Subtype /Image');
+
+    await dialogs.evaluate((state) => {
+      state.cancel = true;
+    });
+    expect(
+      await page.evaluate((id) => window.desktop.exportDocument(id, 'markdown'), otherId),
+    ).toBeNull();
+    expect(await fs.readdir(output)).toHaveLength(3);
+    await dialogs.evaluate((state) => {
+      state.cancel = false;
+    });
+    const originalSource = await source.inputValue();
+    const missingImage = `![缺图](workbench-asset://image/${'0'.repeat(64)}.png)`;
+    await source.fill(missingImage);
+    try {
+      await trigger.click();
+      await page.getByRole('menuitem', { name: 'Markdown', exact: true }).click();
+      await expect(page.getByRole('alert').filter({ hasText: '正文图片文件缺失' })).toBeVisible();
+      expect(await dialogs.evaluate((state) => state.names)).toHaveLength(4);
+      expect(await fs.readFile(markdownPath, 'utf8')).toBe(markdown);
+      await expect(source).toHaveValue(missingImage);
+    } finally {
+      await source.fill(originalSource);
+    }
+    await page.getByRole('button', { name: '退出专注', exact: true }).click();
+    await page.getByRole('button', { name: '文档 系统运行手册', exact: true }).click();
+    await trigger.click();
+    await page.getByRole('menuitem', { name: 'Markdown', exact: true }).click();
+    await expect
+      .poll(() => fs.readFile(path.join(output, '系统运行手册.md'), 'utf8').catch(() => ''))
+      .toContain('另一篇文档独有的内容');
+    expect(await fs.readFile(markdownPath, 'utf8')).toBe(markdown);
+  } finally {
+    await app.close();
+    await fs.rm(directory, { recursive: true, force: true });
+  }
+});
+
 test('系统资料分别导出 Markdown、Word、PDF，取消解锁无输出，图片和密码按选择保留', async ({}, testInfo) => {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'workbench-export-ui-'));
   const output = testInfo.outputPath('system-export.zip');

@@ -26,6 +26,7 @@ import { macUnlockDevice } from './mac-unlock';
 import { Backups } from './backup';
 import { backupProtection } from './backup-crypto';
 import { SystemExports } from './system-export';
+import { ExportFiles, exportBasename } from './export-files';
 import { Tools } from './tools';
 import { UpdateCoordinator } from './update';
 import { localGitHubCredential } from './update-credential';
@@ -52,6 +53,7 @@ if (process.env.CLEVER_WORKBENCH_DATA_DIR)
 let window: BrowserWindow | null = null,
   store: Store,
   backups: Backups,
+  exportFiles: ExportFiles,
   systemExports: SystemExports,
   tools: Tools,
   vault: Vault,
@@ -156,6 +158,30 @@ function writable(generation = store.generation) {
   if (restoring) throw new Error('正在恢复数据，请稍候。');
   if (rotatingProtection) throw new Error('正在变更凭据保护，请稍候。');
   if (generation !== store.generation) throw new Error('资料已切换，旧操作已取消。');
+}
+async function saveExport<T>(
+  title: string,
+  defaultFilename: () => string,
+  write: (target: string, check: () => void) => Promise<T>,
+) {
+  const generation = store.generation;
+  const check = () => writable(generation);
+  const ready = () => {
+    check();
+    if (closePending) throw new Error('窗口正在关闭，导出已取消。');
+  };
+  ready();
+  await flushRenderer();
+  ready();
+  const defaultPath = defaultFilename();
+  const selection = await dialog.showSaveDialog(window!, {
+    title,
+    defaultPath,
+    filters: [{ name: title, extensions: [path.extname(defaultPath).slice(1)] }],
+  });
+  if (selection.canceled || !selection.filePath) return null;
+  ready();
+  return write(selection.filePath, check);
 }
 async function changeProtection(operation: () => Promise<void>) {
   const generation = store.generation,
@@ -297,7 +323,7 @@ function createWindow() {
         if (localImports?.pending)
           throw new Error('文件导入尚未确认，请在台账的“文件导入”中完成或放弃本次内容。');
         vault?.lock();
-        await systemExports.whenIdle();
+        await exportFiles.whenIdle();
         if (tools.busy) throw new Error('工具任务尚未完成，请等待完成后再退出。');
         localImports?.dispose();
         await tools.dispose();
@@ -465,7 +491,7 @@ app
             Promise.all([
               Promise.all([...activeOperations]),
               backups.whenIdle(),
-              systemExports.whenIdle(),
+              exportFiles.whenIdle(),
             ]),
             new Promise<never>((_, reject) => {
               timer = setTimeout(() => reject(Error('仍有资料操作未完成，请完成后重试。')), 30000);
@@ -579,7 +605,8 @@ app
         : undefined,
     );
     secretClipboard = new SecretClipboard(vault, clipboard);
-    systemExports = new SystemExports(store, vault, renderExportDocument);
+    exportFiles = new ExportFiles(store, renderExportDocument);
+    systemExports = new SystemExports(store, vault, exportFiles);
     const modelSettings = new AnalysisModelSettings(
       path.join(app.getPath('userData'), 'analysis-models.json'),
       safeStorage,
@@ -796,27 +823,17 @@ app
       return store.snapshot();
     });
     secureHandler('snapshot', () => store.snapshot());
-    secureHandler('system-export', async (options) => {
-      const generation = store.generation;
-      writable(generation);
+    secureHandler('system-export', (options) => {
+      writable();
       systemExports.validate(options);
-      await flushRenderer();
-      writable(generation);
-      if (closePending) throw new Error('窗口正在关闭，导出已取消。');
-      const system = store.ledger.system(options.systemId);
-      const name = Array.from(system.name.replace(/[<>:"/\\|?*\x00-\x1f]/g, '_'))
-        .slice(0, 40)
-        .join('');
-      const extension = systemExports.fileExtension(options);
-      const selection = await dialog.showSaveDialog(window!, {
-        title: '导出系统资料',
-        defaultPath: `${name}-系统资料.${extension}`,
-        filters: [{ name: '系统资料', extensions: [extension] }],
-      });
-      if (selection.canceled || !selection.filePath) return null;
-      writable(generation);
-      if (closePending) throw new Error('窗口正在关闭，导出已取消。');
-      return systemExports.write(options, selection.filePath);
+      return saveExport(
+        '导出系统资料',
+        () => {
+          const name = exportBasename(store.ledger.system(options.systemId).name);
+          return `${name}-系统资料.${systemExports.fileExtension(options)}`;
+        },
+        (target) => systemExports.write(options, target),
+      );
     });
     secureHandler('ledger-capture', (input) => {
       writable();
@@ -831,6 +848,13 @@ app
       return vault.copyAccess(id, target);
     });
     secureHandler('document', (id) => store.document(id));
+    secureHandler('document-export', (id, format) =>
+      saveExport(
+        '导出文档',
+        () => exportFiles.documentFilename(id, format),
+        (target, check) => exportFiles.writeDocument(id, format, target, check),
+      ),
+    );
     secureHandler('search-documents', (query) => store.searchDocuments(query));
     secureHandler('task', (id) => store.task(id));
     secureHandler('global-search', (query) => store.globalSearch(query));

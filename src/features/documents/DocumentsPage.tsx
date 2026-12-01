@@ -1,5 +1,5 @@
 import { markNewRecordChanged } from '../../shared/new-record';
-import { Button, Card, Empty, Input, Select, Collapse } from 'antd';
+import { App, Button, Card, Dropdown, Empty, Input, Select } from 'antd';
 import { useEffect, useRef, useState } from 'react';
 import {
   NotePencilIcon,
@@ -12,11 +12,16 @@ import {
   ArrowsOutSimpleIcon,
   ArrowsInSimpleIcon,
   ListBulletsIcon,
+  DownloadSimpleIcon,
+  CheckCircleIcon,
+  CaretDownIcon,
+  FolderSimpleIcon,
 } from '@phosphor-icons/react';
 import { DocumentOutline, useDocumentOutline } from './DocumentOutline';
 import type { ModuleProps } from '../../app/modules';
 import type { Snapshot } from '../../types';
 import type { DocumentEdit, DocumentRecord } from '../../document-types';
+import { exportFormatLabels, type ExportFormat } from '../../export-types';
 import { Editor } from '../../components/Editor';
 import { ContextPicker, contextLabel } from '../../shared/ContextPicker';
 import { useAutosave } from '../../shared/useAutosave';
@@ -310,7 +315,7 @@ export function DocumentsPage({ route, navigate, registerFlush, setContext }: Mo
       </div>
       {error && (
         <div className="error-banner" role="alert">
-          <span>{error}</span>
+          <span>{error.replace(/^(?:Error: |Error invoking remote method '[^']+': )+/, '')}</span>
           <Button htmlType="submit" type="text" aria-label="关闭提示" onClick={() => setError('')}>
             <XIcon />
           </Button>
@@ -377,11 +382,31 @@ function DocumentEditor({
   latest.current = form.value;
   const sectionRef = useRef<HTMLElement>(null);
   const outline = useDocumentOutline(sectionRef, focused);
+  const { message } = App.useApp();
+  const exportTrigger = useRef<HTMLButtonElement>(null);
+  const [exportMenuOpen, setExportMenuOpen] = useState(false);
+  const [exporting, setExporting] = useState(false);
   useEffect(() => registerFlush(form.flush), [registerFlush, form.flush]);
   const [purge, setPurge] = useState(false),
     [busy, setBusy] = useState(false),
     [dialogError, setDialogError] = useState('');
+  const [propertiesOpen, setPropertiesOpen] = useState(false);
   const deleted = document.deletedAt !== null;
+  const scopeName = contextLabel(snapshot, form.value) || '通用文档';
+  async function exportDocument(format: ExportFormat) {
+    if (busy || exporting) return;
+    exportTrigger.current?.focus({ preventScroll: true });
+    setExporting(true);
+    onError('');
+    try {
+      const target = await window.desktop.exportDocument(document.id, format);
+      if (target) void message.success(`已导出 ${exportFormatLabels[format]} 文件`);
+    } catch (cause) {
+      onError(String(cause));
+    } finally {
+      setExporting(false);
+    }
+  }
   async function action(type: 'document.delete' | 'document.restore' | 'document.purge') {
     if (busy) return;
     setBusy(true);
@@ -405,125 +430,217 @@ function DocumentEditor({
       aria-label="文档详情"
       data-outline={focused && outline.open ? outline.layout : undefined}
     >
-      <div className="record-subheading">
-        <span>{deleted ? '回收站中的文档' : `创建于 ${dateLabel(document.createdAt)}`}</span>
-        <div className="document-header-actions">
-          <Button
-            htmlType="submit"
-            type="text"
-            className="save-indicator"
-            onClick={() => void form.flush().catch((cause) => onError(String(cause)))}
-          >
-            {form.status}
-          </Button>
-          {focused && (
-            <Button
-              htmlType="submit"
-              type="text"
-              className="text-button document-outline-toggle"
-              aria-expanded={outline.open}
-              aria-controls="document-focus-outline"
-              onClick={() => outline.setOpen((open) => !open)}
-            >
-              <ListBulletsIcon size={15} />
-              大纲
-            </Button>
-          )}
-          <Button
-            htmlType="submit"
-            type="text"
-            className="text-button document-focus-toggle"
-            aria-pressed={focused}
-            onClick={onToggleFocus}
-          >
-            {focused ? <ArrowsInSimpleIcon size={15} /> : <ArrowsOutSimpleIcon size={15} />}
-            {focused ? '退出专注' : '专注编辑'}
-          </Button>
-        </div>
-      </div>
-      <Input
-        className="document-title"
-        aria-label="文档标题"
-        placeholder="未命名文档"
-        value={form.value.title}
-        disabled={deleted}
-        onChange={(event) => form.change({ ...form.value, title: event.target.value })}
-      />
-      <div className="document-metadata">
-        <div className="document-context">
-          <ContextPicker
-            mode="system"
-            unassignedSystemLabel="通用文档"
-            snapshot={snapshot}
-            value={form.value}
+      <header className="document-heading">
+        <div className="document-title-row">
+          <Input
+            className="document-title"
+            aria-label="文档标题"
+            placeholder="未命名文档"
+            title={form.value.title || undefined}
+            value={form.value.title}
             disabled={deleted}
-            onChange={(context) => form.change({ ...form.value, ...context })}
+            onChange={(event) => form.change({ ...form.value, title: event.target.value })}
           />
-          <label>
-            项目（可选）
-            <Select
-              aria-label="文档所属项目"
-              value={form.value.projectId ?? ''}
-              disabled={deleted}
-              onChange={(event) => {
-                markNewRecordChanged();
-                return form.change({ ...form.value, projectId: event || null });
-              }}
-            >
-              <Select.Option data-value={String('')} value="">
-                未分类
-              </Select.Option>
-              {snapshot.projects.map((project) => (
-                <Select.Option data-value={String(project.id)} key={project.id} value={project.id}>
-                  {project.name}
-                  {project.archivedAt ? ' · 已归档' : ''}
-                </Select.Option>
-              ))}
-            </Select>
-          </label>
-          {form.value.systemId && (
+          <div className="document-header-actions">
+            {!deleted && (
+              <Dropdown
+                trigger={['click']}
+                placement="bottomRight"
+                autoFocus
+                open={exportMenuOpen}
+                onOpenChange={setExportMenuOpen}
+                disabled={busy || exporting}
+                menu={{
+                  'aria-label': '导出格式',
+                  onKeyDown: (event) => {
+                    if (event.key === 'Escape') {
+                      event.preventDefault();
+                      event.stopPropagation();
+                      setExportMenuOpen(false);
+                      exportTrigger.current?.focus({ preventScroll: true });
+                    }
+                  },
+                  items: (['pdf', 'docx', 'markdown'] as const).map((format) => ({
+                    key: format,
+                    label: exportFormatLabels[format],
+                    onClick: () => void exportDocument(format),
+                  })),
+                }}
+              >
+                <Button
+                  ref={exportTrigger}
+                  type="text"
+                  className="document-action"
+                  aria-label={exporting ? '正在导出…' : '导出文档'}
+                  title="导出文档"
+                  icon={<DownloadSimpleIcon size={15} />}
+                  aria-haspopup="menu"
+                  aria-expanded={exportMenuOpen}
+                  disabled={busy}
+                  aria-busy={exporting}
+                  aria-disabled={busy || exporting}
+                  loading={exporting}
+                  onKeyDown={(event) => {
+                    if (!exporting && event.key === 'ArrowDown') {
+                      event.preventDefault();
+                      setExportMenuOpen(true);
+                    }
+                  }}
+                >
+                  <span>
+                    {exporting ? (
+                      '正在导出…'
+                    ) : (
+                      <>
+                        导出<span className="document-action-suffix">文档</span>
+                      </>
+                    )}
+                  </span>
+                </Button>
+              </Dropdown>
+            )}
+            {focused && (
+              <Button
+                htmlType="button"
+                type="text"
+                className="document-action document-outline-toggle"
+                aria-label="大纲"
+                title="大纲"
+                icon={<ListBulletsIcon size={15} />}
+                aria-expanded={outline.open}
+                aria-controls="document-focus-outline"
+                onClick={() => outline.setOpen((open) => !open)}
+              >
+                大纲
+              </Button>
+            )}
             <Button
-              htmlType="submit"
+              htmlType="button"
               type="text"
-              className="text-button"
-              aria-label="回到关联对象"
-              onClick={() =>
-                void navigate({
-                  module: 'ledger',
-                  objectId:
-                    form.value.resourceId ?? form.value.environmentId ?? form.value.systemId!,
-                })
-              }
+              className="document-action"
+              aria-label={focused ? '退出专注' : '专注编辑'}
+              title={focused ? '退出专注' : '专注编辑'}
+              icon={focused ? <ArrowsInSimpleIcon size={15} /> : <ArrowsOutSimpleIcon size={15} />}
+              aria-pressed={focused}
+              onClick={onToggleFocus}
             >
-              {contextLabel(snapshot, form.value)}
-              <ArrowUpRightIcon size={14} />
+              <span>
+                {focused ? '退出' : '专注'}
+                <span className="document-action-suffix">{focused ? '专注' : '编辑'}</span>
+              </span>
+            </Button>
+          </div>
+        </div>
+        <div className="document-byline">
+          {!focused && (
+            <div className="document-metadata">
+              {form.value.systemId ? (
+                <Button
+                  type="text"
+                  className="document-scope-link"
+                  aria-label="回到关联对象"
+                  title={`打开台账中的${scopeName}`}
+                  onClick={() =>
+                    void navigate({
+                      module: 'ledger',
+                      objectId:
+                        form.value.resourceId ?? form.value.environmentId ?? form.value.systemId!,
+                    })
+                  }
+                >
+                  <FolderSimpleIcon size={14} />
+                  <span className="document-scope-name">{scopeName}</span>
+                  <ArrowUpRightIcon size={12} />
+                </Button>
+              ) : (
+                <span className="document-scope-link">
+                  <FolderSimpleIcon size={14} />
+                  通用文档
+                </span>
+              )}
+              <Button
+                type="text"
+                className="document-properties-toggle"
+                aria-expanded={propertiesOpen}
+                aria-controls={propertiesOpen ? 'document-properties' : undefined}
+                onClick={() => setPropertiesOpen((open) => !open)}
+              >
+                文档属性
+                <CaretDownIcon size={12} />
+              </Button>
+            </div>
+          )}
+          {deleted ? (
+            <span className="document-trash-status">
+              <TrashIcon size={13} />
+              回收站中的文档
+            </span>
+          ) : (
+            <Button
+              type="text"
+              className="document-save-status"
+              data-failed={form.status.startsWith('保存失败') || undefined}
+              icon={form.status === '已保存' ? <CheckCircleIcon size={14} /> : undefined}
+              onClick={() => void form.flush().catch((cause) => onError(String(cause)))}
+            >
+              {form.status}
             </Button>
           )}
         </div>
-        <Collapse
-          className="compact-details"
-          ghost
-          defaultActiveKey={false ? ['details'] : []}
-          items={[
-            {
-              key: 'details',
-              label: <>关联背景</>,
-              forceRender: true,
-              children: (
-                <>
-                  <ContextPicker
-                    mode="details"
-                    snapshot={snapshot}
-                    value={form.value}
-                    disabled={deleted}
-                    onChange={(context) => form.change({ ...form.value, ...context })}
-                  />
-                </>
-              ),
-            },
-          ]}
-        />
-      </div>
+        {!focused && propertiesOpen && (
+          <div
+            id="document-properties"
+            className="document-properties"
+            role="group"
+            aria-label="文档属性"
+          >
+            <div className="document-property-fields">
+              <ContextPicker
+                mode="system"
+                unassignedSystemLabel="通用文档"
+                snapshot={snapshot}
+                value={form.value}
+                disabled={deleted}
+                onChange={(context) => form.change({ ...form.value, ...context })}
+              />
+              <label>
+                项目（可选）
+                <Select
+                  aria-label="文档所属项目"
+                  value={form.value.projectId ?? ''}
+                  disabled={deleted}
+                  onChange={(event) => {
+                    markNewRecordChanged();
+                    return form.change({ ...form.value, projectId: event || null });
+                  }}
+                >
+                  <Select.Option data-value={String('')} value="">
+                    未分类
+                  </Select.Option>
+                  {snapshot.projects.map((project) => (
+                    <Select.Option
+                      data-value={String(project.id)}
+                      key={project.id}
+                      value={project.id}
+                    >
+                      {project.name}
+                      {project.archivedAt ? ' · 已归档' : ''}
+                    </Select.Option>
+                  ))}
+                </Select>
+              </label>
+              <ContextPicker
+                mode="details"
+                snapshot={snapshot}
+                value={form.value}
+                disabled={deleted}
+                onChange={(context) => form.change({ ...form.value, ...context })}
+              />
+            </div>
+            <span className="document-created">创建于 {dateLabel(document.createdAt)}</span>
+          </div>
+        )}
+      </header>
       <Editor
         markdown={form.value.markdown}
         readOnly={deleted}
@@ -537,7 +654,6 @@ function DocumentEditor({
         onError={onError}
       />
       <div className="document-footer">
-        <span>自动保存 · 标题和归属均可后补</span>
         <div className="spacer" />
         {deleted ? (
           <>
@@ -566,7 +682,7 @@ function DocumentEditor({
             htmlType="submit"
             type="text"
             className="text-button"
-            disabled={busy}
+            disabled={busy || exporting}
             onClick={() => void action('document.delete')}
           >
             <TrashIcon size={15} />

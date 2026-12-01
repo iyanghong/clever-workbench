@@ -5,6 +5,7 @@ import path from 'node:path';
 import { Vault } from '../electron/vault';
 import { Backups } from '../electron/backup';
 import { Store } from '../electron/store';
+import { ExportFiles } from '../electron/export-files';
 import { emptyContent } from '../src/domain';
 const stores: Store[] = [],
   roots: string[] = [];
@@ -18,6 +19,49 @@ function open() {
 afterEach(() => {
   for (const store of stores.splice(0)) store.close();
   for (const root of roots.splice(0)) fs.rmSync(root, { recursive: true, force: true });
+});
+
+test('单篇导出处理未命名文档、保留文件名和不支持的格式，回收站文档恢复后可导出', async () => {
+  const store = open();
+  const files = new ExportFiles(store);
+  const id = store.mutate({ type: 'document.create' }).createdId!;
+  expect(files.documentFilename(id, 'pdf')).toBe('未命名文档.pdf');
+  expect(() => files.documentFilename(id, 'constructor' as 'pdf')).toThrow('格式');
+  expect(() => files.documentFilename('missing', 'pdf')).toThrow('文档不存在');
+  const target = path.join(store.root, '导出.md');
+  const write = () => files.writeDocument(id, 'markdown', target, () => {});
+  await write();
+  expect(fs.readFileSync(target, 'utf8').trim()).toBe('# 未命名文档');
+  store.mutate({
+    ...store.document(id),
+    type: 'document.edit',
+    title: 'CON.txt',
+    markdown: '已恢复正文',
+  });
+  expect(files.documentFilename(id, 'docx')).toBe('_CON.txt.docx');
+  store.mutate({ type: 'document.delete', id });
+  await expect(write()).rejects.toThrow('恢复文档');
+  expect(fs.readFileSync(target, 'utf8').trim()).toBe('# 未命名文档');
+  store.mutate({ type: 'document.restore', id });
+  await write();
+  expect(fs.readFileSync(target, 'utf8')).toContain('已恢复正文');
+});
+
+test('单篇导出在渲染期间遇到资料切换时保留已有文件', async () => {
+  const store = open();
+  const id = store.mutate({ type: 'document.create' }).createdId!;
+  const target = path.join(store.root, '已有文件.pdf');
+  fs.writeFileSync(target, '已有内容');
+  const files = new ExportFiles(store, async () => {
+    store.generation = 'changed';
+    return Buffer.from('过期内容');
+  });
+  await expect(files.writeDocument(id, 'pdf', target, () => {})).rejects.toThrow('资料库已切换');
+  await files.whenIdle();
+  expect(fs.readFileSync(target, 'utf8')).toBe('已有内容');
+  expect(
+    fs.readdirSync(store.root).filter((name) => name.startsWith('.workbench-export-')),
+  ).toEqual([]);
 });
 
 test('从资源创建文档带入当时项目，系统换项目后仍可查询旧文档并恢复误删', () => {

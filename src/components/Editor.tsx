@@ -416,23 +416,24 @@ export function Editor({
         >
           <ImageIcon size={17} />
         </Button>
-        <span className="spacer" />
-        <Button
-          type="text"
-          htmlType="button"
-          aria-pressed={mode === 'rich'}
-          onClick={() => void switchMode('rich')}
-        >
-          即时排版
-        </Button>
-        <Button
-          type="text"
-          htmlType="button"
-          aria-pressed={mode === 'source'}
-          onClick={() => void switchMode('source')}
-        >
-          Markdown 源码
-        </Button>
+        <div className="editor-mode-switch" role="group" aria-label="正文显示方式">
+          <Button
+            type="text"
+            htmlType="button"
+            aria-pressed={mode === 'rich'}
+            onClick={() => void switchMode('rich')}
+          >
+            即时排版
+          </Button>
+          <Button
+            type="text"
+            htmlType="button"
+            aria-pressed={mode === 'source'}
+            onClick={() => void switchMode('source')}
+          >
+            Markdown 源码
+          </Button>
+        </div>
       </div>
       {notice && (
         <p className="editor-notice" role="status">

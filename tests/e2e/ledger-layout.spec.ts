@@ -256,6 +256,7 @@ test('运维筛选在摘要与返回清单间保持有效，编辑后可沿步�
   await page.getByRole('menuitem', { name: '台账', exact: true }).click();
   await page.getByRole('button', { name: '新增文档', exact: true }).click();
   await expect(page.getByLabel('文档标题')).toHaveValue('');
+  await page.getByRole('button', { name: '文档属性', exact: true }).click();
   await expectSelectValue(page.getByLabel('关联系统', { exact: true }), ids.systemId);
   await page.getByLabel('文档标题').fill('新增生产运维记录');
   await page.getByRole('menuitem', { name: '台账', exact: true }).click();

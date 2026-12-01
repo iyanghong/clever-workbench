@@ -2,7 +2,7 @@ import { BrowserWindow, nativeImage, session } from 'electron';
 import { randomUUID } from 'node:crypto';
 import { exportImageNames } from './export-markdown';
 import { renderDocx, renderHtml, type ExportImages } from './export-documents';
-import type { DocumentRenderer } from './system-export';
+import type { DocumentRenderer } from './export-files';
 import { restorePdfLinks } from './export-pdf-links';
 
 export const exportScheme = 'workbench-export';

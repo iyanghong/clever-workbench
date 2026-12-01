@@ -2087,70 +2087,11 @@
   padding: var(--space-6) var(--space-8) 18px;
   background: color-mix(in srgb, var(--panel) 32%, var(--bg));
 }
-.document-editor > .record-subheading,
-.document-editor > .document-title,
-.document-editor > .document-metadata,
+.document-editor > .document-heading,
 .document-editor > .editor-wrap,
 .document-editor > .document-footer {
   width: min(100%, 820px);
-  margin-left: auto;
-  margin-right: auto;
-}
-.document-header-actions {
-  display: flex;
-  align-items: center;
-  gap: var(--space-3);
-  margin-left: auto;
-}
-.document-focus-toggle {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-1);
-  padding: var(--space-1) 0 var(--space-1) var(--space-2);
-  font-size: var(--font-caption);
-  white-space: nowrap;
-}
-.document-title {
-  font-size: 34px;
-  line-height: var(--leading-tight);
-  font-weight: 600;
-  letter-spacing: -0.6px;
-  background: transparent;
-  border: 0;
-  width: 100%;
-  margin-top: var(--space-6);
-  margin-bottom: var(--space-4);
-  flex-shrink: 0;
-}
-.document-metadata {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: var(--space-2) var(--space-4);
-  margin-bottom: var(--space-2);
-  flex-shrink: 0;
-}
-.document-metadata > .compact-details {
-  margin: 0;
-  flex: 0 0 auto;
-}
-.document-context {
-  display: flex;
-  align-items: center;
-  gap: var(--space-3);
-  flex: 1 1 440px;
-  flex-wrap: wrap;
-  font-size: var(--font-caption);
-  color: var(--secondary);
-}
-.document-context .context-fields {
-  margin: 0;
-  min-width: 170px;
-  max-width: 280px;
-  flex: 1;
-}
-.document-context .context-fields label {
-  flex-direction: row;
+  margin-inline: auto;
 }
 .document-scope-filter {
   display: flex;
@@ -2164,25 +2105,6 @@
   flex: 1;
   min-width: 0;
 }
-.document-context label {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-}
-.document-context select {
-  border: 0;
-  padding: var(--space-2);
-  border-radius: var(--radius-control);
-  background: transparent;
-  font-size: var(--font-small);
-}
-.document-focus-toggle[aria-pressed='true'] {
-  color: var(--accent);
-}
-.document-editor .editor-actions {
-  border-bottom: 0;
-  padding: 10px 0 6px;
-}
 .document-editor .editor-wrap .vditor-ir,
 .document-editor .editor-wrap .vditor-ir pre.vditor-reset {
   background: transparent;
@@ -2195,56 +2117,18 @@
 .document-editor .editor-wrap .vditor-ir pre.vditor-reset:focus-visible {
   box-shadow: none;
 }
-.document-editor .editor-wrap:focus-within .editor-actions button[aria-pressed='true'] {
-  color: var(--accent);
-}
-.document-editor .markdown-source {
-  padding-top: var(--space-4);
-  font-size: 15px;
-  line-height: 1.85;
-}
-.document-editor .document-footer > span {
-  display: none;
-}
 .documents-layout.focused .document-editor {
   padding: 22px max(40px, calc((100% - 860px) / 2)) var(--space-4);
 }
-.documents-layout.focused .document-editor > .record-subheading,
-.documents-layout.focused .document-editor > .document-title,
+.documents-layout.focused .document-editor > .document-heading,
 .documents-layout.focused .document-editor > .editor-wrap,
 .documents-layout.focused .document-editor > .document-footer {
   width: 100%;
-}
-.documents-layout.focused .document-editor > .record-subheading > span,
-.documents-layout.focused .document-metadata {
-  display: none;
-}
-.documents-layout.focused .document-title {
-  margin-top: 42px;
-  margin-bottom: 22px;
-  font-size: 36px;
-}
-.documents-layout.focused .document-editor .editor-actions {
-  opacity: 0.55;
-}
-.documents-layout.focused .document-editor .editor-actions:hover,
-.documents-layout.focused .document-editor .editor-actions:focus-within {
-  opacity: 1;
 }
 .documents-layout.focused .document-editor .editor-wrap .vditor-ir pre.vditor-reset {
   padding-top: var(--space-6) !important;
   font-size: 18px;
   line-height: 2;
-}
-.document-outline-toggle {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-1);
-  font-size: var(--font-caption);
-  white-space: nowrap;
-}
-.document-outline-toggle[aria-expanded='true'] {
-  color: var(--accent);
 }
 .document-editor {
   position: relative;
@@ -2444,10 +2328,6 @@
   gap: var(--space-3);
   padding: var(--space-3) 0 0;
   flex-shrink: 0;
-}
-.document-footer > span {
-  color: var(--muted);
-  font-size: var(--font-caption);
 }
 .related-work {
   margin-top: var(--space-6);
@@ -4272,6 +4152,12 @@
   border-bottom: var(--border);
   padding-bottom: var(--space-2);
   flex-shrink: 0;
+}
+.editor-mode-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  margin-inline-start: auto;
 }
 .editor-actions button {
   display: inline-flex;

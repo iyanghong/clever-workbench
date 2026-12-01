@@ -6,6 +6,7 @@ import yauzl from 'yauzl';
 import { Store } from '../electron/store';
 import { Vault } from '../electron/vault';
 import { SystemExports } from '../electron/system-export';
+import { ExportFiles } from '../electron/export-files';
 import { emptyContent } from '../src/domain';
 import { Backups } from '../electron/backup';
 import type { SystemExportOptions } from '../src/export-types';
@@ -266,12 +267,13 @@ test('任务合并保留各自引用链接和内嵌图片，无文档时拒绝�
     includeDocuments: true,
     includeTasks: true,
   };
-  const exporter = new SystemExports(store, vault, async (format, markdown, assets) => {
+  const exports = new ExportFiles(store, async (format, markdown, assets) => {
     expect(markdown).toContain('第一项链接');
     expect(markdown).toContain('第二项链接');
     expect(assets.size).toBe(1);
     return Buffer.from(format);
   });
+  const exporter = new SystemExports(store, vault, exports);
   expect(exporter.fileExtension(options)).toBe('md');
   const target = path.join(root, '资料.md');
   await exporter.write(options, target);
@@ -383,7 +385,8 @@ test('长文档输出不会在重新解锁或资料恢复后迟到发布旧会�
     });
     return Buffer.from('%PDF-1.7\nfictional-renderer-output');
   };
-  const exporter = new SystemExports(store, vault, render);
+  const exports = new ExportFiles(store, render);
+  const exporter = new SystemExports(store, vault, exports);
   const target = path.join(root, 'late.zip');
   const first = exporter.write(
     {
@@ -400,7 +403,7 @@ test('长文档输出不会在重新解锁或资料恢复后迟到发布旧会�
   await vault.unlock(password);
   release();
   await expect(first).rejects.toThrow('重新解锁');
-  await exporter.whenIdle();
+  await exports.whenIdle();
   expect(fs.existsSync(target)).toBe(false);
   const backups = new Backups(store);
   const backupFile = path.join(root, 'source.cwb');
@@ -413,7 +416,7 @@ test('长文档输出不会在重新解锁或资料恢复后迟到发布旧会�
   await backups.restore(prepared.token);
   release();
   await expect(second).rejects.toThrow('资料库已切换');
-  await exporter.whenIdle();
+  await exports.whenIdle();
   expect(fs.existsSync(target)).toBe(false);
   expect(fs.readdirSync(root).filter((name) => name.startsWith('.workbench-export-'))).toEqual([]);
 });

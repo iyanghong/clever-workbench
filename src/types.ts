@@ -11,7 +11,7 @@ import type {
   LedgerBatch,
 } from './ledger-workspace-types';
 import type { Favorite, FavoriteCommand } from './home-types';
-import type { SystemExportOptions, SystemExportResult } from './export-types';
+import type { ExportFormat, SystemExportOptions, SystemExportResult } from './export-types';
 import type { SearchHit } from './search-types';
 import type {
   SecretKind,
@@ -218,6 +218,7 @@ export interface DesktopAPI {
   onVaultStatus(handler: (status: VaultStatus) => void): () => void;
   snapshot(): Promise<Snapshot>;
   document(id: string): Promise<DocumentRecord>;
+  exportDocument(id: string, format: ExportFormat): Promise<string | null>;
   searchDocuments(query: string): Promise<string[]>;
   task(id: string): Promise<Task>;
   search(query: string): Promise<string[]>;

@@ -18,8 +18,9 @@ export function exportImageNames(markdown: string) {
   return names;
 }
 
-const plain = (value: string) =>
+export const escapeMarkdown = (value: string) =>
   value.replace(/&/g, '&amp;').replace(/[\\`*_{}\[\]<>#|!]/g, '\\$&');
+export const markdownHeading = (title: string) => escapeMarkdown(title.replace(/\s+/g, ' '));
 const titleSuffix = (title: string | null | undefined) =>
   title ? ` "${title.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"` : '';
 
@@ -130,8 +131,8 @@ export function portableMarkdown(
       image({ href, title, text }) {
         const name = localImage(href);
         return name
-          ? `![${plain(decodeHTML(text))}](${typeof imagePath === 'string' ? imagePath + name : imagePath(name)}${titleSuffix(title)})`
-          : plain(`外部图片：${decodeHTML(text)} ${href}`);
+          ? `![${escapeMarkdown(decodeHTML(text))}](${typeof imagePath === 'string' ? imagePath + name : imagePath(name)}${titleSuffix(title)})`
+          : escapeMarkdown(`外部图片：${decodeHTML(text)} ${href}`);
       },
     },
   });

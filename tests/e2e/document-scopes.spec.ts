@@ -81,6 +81,7 @@ test('通用与系统文档分别查看，按范围新建，修改归属和切�
     );
     await selectChoice(page.getByLabel('文档范围', { exact: true }), ids.a);
     await page.getByRole('button', { name: '新建文档', exact: true }).click();
+    await page.getByRole('button', { name: '文档属性', exact: true }).click();
     await expectSelectValue(page.getByLabel('关联系统', { exact: true }), ids.a);
     await page.getByLabel('文档标题', { exact: true }).fill('新排障记录');
     await page.getByRole('textbox', { name: '工作内容', exact: true }).fill('环境调整前保留的内容');
@@ -99,6 +100,7 @@ test('通用与系统文档分别查看，按范围新建，修改归属和切�
     await page.getByLabel('文档', { exact: true }).click();
     await selectChoice(page.getByLabel('文档范围', { exact: true }), 'common');
     await page.getByRole('button', { name: '文档 新排障记录', exact: true }).click();
+    await page.getByRole('button', { name: '文档属性', exact: true }).click();
     await expectSelectValue(page.getByLabel('关联系统', { exact: true }), '');
     await expect(page.getByRole('textbox', { name: '工作内容', exact: true })).toContainText(
       '切换为通用后继续编辑的内容',

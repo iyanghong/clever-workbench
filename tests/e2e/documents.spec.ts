@@ -43,6 +43,7 @@ test('从资源写方案并回到台账，系统换项目后保留旧背景和�
       .click({ timeout: 3000 });
     await page.getByLabel('文档标题').fill('生产缓存排障');
     await page.getByRole('textbox', { name: '工作内容' }).fill('连接池耗尽，调整超时和容量。');
+    await page.getByRole('button', { name: '文档属性', exact: true }).click();
     await expectSelectValue(page.getByLabel('文档所属项目'), ids.a);
     await page.getByRole('button', { name: '回到关联对象', exact: true }).click();
     await expect(page.getByRole('heading', { name: '订单缓存', exact: true })).toBeVisible();
@@ -55,6 +56,7 @@ test('从资源写方案并回到台账，系统换项目后保留旧背景和�
     await page.getByLabel('文档', { exact: true }).click();
     await page.getByLabel('搜索文档').fill('连接池');
     await page.getByRole('button', { name: /文档 生产缓存排障/ }).click();
+    await page.getByRole('button', { name: '文档属性', exact: true }).click();
     await expectSelectValue(page.getByLabel('文档所属项目'), ids.a);
     await expect(page.getByRole('textbox', { name: '工作内容' })).toContainText('调整超时');
     await page.getByRole('button', { name: '删除文档', exact: true }).click();
@@ -104,6 +106,7 @@ test('未命名文档粘贴图片后立即切换，重启后保留正文与图�
     await expect(page.getByLabel('文档标题')).toHaveValue('');
     await expect(page.getByRole('textbox', { name: '工作内容' })).toContainText('先保留现场');
     await expect(page.getByRole('textbox', { name: '工作内容' }).locator('img')).toBeVisible();
+    await page.getByRole('button', { name: '文档属性', exact: true }).click();
     await expectSelectValue(page.getByLabel('文档所属项目'), '');
   } finally {
     await app.close();
@@ -187,6 +190,98 @@ test('居中稿纸可切换专注编辑，退出后保留标题、正文与文�
   }
 });
 
+test('文档标题与正文对齐，宽窄窗口都可用键盘展开和收起属性', async () => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'workbench-document-layout-'));
+  const env: Record<string, string> = { ...process.env, CLEVER_WORKBENCH_DATA_DIR: directory };
+  delete env.ELECTRON_RUN_AS_NODE;
+  const app = await electron.launch({ args: ['.'], env });
+  try {
+    const page = await app.firstWindow();
+    await page.evaluate(async () => {
+      const api = window.desktop;
+      const systemId = (
+        await api.mutate({ type: 'system.save', name: '跨区域库存与订单履约服务平台'.repeat(4) })
+      ).createdId!;
+      const id = (await api.mutate({ type: 'document.create', context: { systemId } })).createdId!;
+      await api.mutate({
+        ...(await api.document(id)),
+        type: 'document.edit',
+        title: '生产发布检查清单'.repeat(8),
+        markdown: '核对备份和发布记录。',
+      });
+    });
+    await page.getByRole('menuitem', { name: '文档', exact: true }).click();
+    await page.getByRole('button', { name: /^文档 生产发布检查清单/ }).click();
+    const detail = page.getByRole('region', { name: '文档详情' });
+    const toggle = detail.getByRole('button', { name: '文档属性', exact: true });
+    const fields = detail.getByRole('group', { name: '文档属性', exact: true });
+    const body = detail.getByRole('textbox', { name: '工作内容' });
+    for (const [width, height, theme] of [
+      [1380, 880, 'light'],
+      [820, 600, 'dark'],
+    ] as const) {
+      await app.evaluate(
+        ({ BrowserWindow }, [w, h]) => BrowserWindow.getAllWindows()[0].setContentSize(w, h),
+        [width, height],
+      );
+      await page.emulateMedia({
+        colorScheme: theme,
+        reducedMotion: 'reduce',
+        contrast: theme === 'dark' ? 'more' : 'no-preference',
+      });
+      await expect(page.locator('html')).toHaveAttribute('data-theme', theme);
+      await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+      await expect(fields).toHaveCount(0);
+      await expect(body).toBeInViewport();
+      const titleBox = (await detail.getByLabel('文档标题').boundingBox())!;
+      const bodyBox = (await body.boundingBox())!;
+      expect(Math.abs(titleBox.x - bodyBox.x)).toBeLessThanOrEqual(2);
+      expect(bodyBox.y - titleBox.y).toBeLessThan(180);
+      for (const name of ['导出文档', '专注编辑', '已保存', 'Markdown 源码'])
+        await expect(detail.getByRole('button', { name, exact: true })).toBeInViewport({
+          ratio: 1,
+        });
+      await expect(detail.getByRole('button', { name: '导出文档', exact: true })).toHaveText(
+        width === 820 ? '导出' : '导出文档',
+        { useInnerText: true },
+      );
+      await toggle.focus();
+      await page.keyboard.press('Space');
+      await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+      for (const name of ['关联系统', '文档所属项目', '关联环境', '关联资源'])
+        await expect(fields.getByRole('combobox', { name, exact: true })).toBeVisible();
+      const labelsFit = await fields.locator('label').evaluateAll((labels) =>
+        labels.every((label) => {
+          const range = document.createRange();
+          range.selectNodeContents(label.firstChild!);
+          return range.getClientRects().length === 1 && label.scrollWidth <= label.clientWidth + 1;
+        }),
+      );
+      expect(labelsFit).toBe(true);
+      expect(await detail.evaluate((el) => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
+      await toggle.press('Enter');
+      await expect(fields).toHaveCount(0);
+      await expect(toggle).toBeFocused();
+      await detail.getByRole('button', { name: 'Markdown 源码', exact: true }).click();
+      const source = detail.getByLabel('Markdown 源码内容');
+      await expect(source).toHaveValue(/核对备份/);
+      const sourceStart = await source.evaluate((el) => {
+        const style = getComputedStyle(el);
+        return (
+          el.getBoundingClientRect().x +
+          parseFloat(style.paddingLeft) +
+          parseFloat(style.borderLeftWidth)
+        );
+      });
+      expect(Math.abs(titleBox.x - sourceStart)).toBeLessThanOrEqual(2);
+      await detail.getByRole('button', { name: '即时排版', exact: true }).click();
+    }
+  } finally {
+    await app.close();
+    await fs.rm(directory, { recursive: true, force: true });
+  }
+});
+
 test('多级大纲支持长标题、三种布局和重启后的展开状态记忆', async () => {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'workbench-document-outline-'));
   const env: Record<string, string> = { ...process.env, CLEVER_WORKBENCH_DATA_DIR: directory };
@@ -210,6 +305,10 @@ test('多级大纲支持长标题、三种布局和重启后的展开状态记�
     await page.getByRole('button', { name: '大纲', exact: true }).click();
     let panel = page.getByRole('complementary', { name: '文档大纲' });
     await expect(panel).toHaveAttribute('data-layout', 'popover');
+    await page.getByRole('button', { name: '大纲', exact: true }).click();
+    await expect(panel).toBeHidden();
+    await page.getByRole('button', { name: '大纲', exact: true }).click();
+    await expect(panel).toBeVisible();
     await expect(panel.getByRole('button', { name: longHeading, exact: true })).toHaveAttribute(
       'title',
       longHeading,

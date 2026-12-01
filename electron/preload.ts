@@ -145,6 +145,7 @@ const api: DesktopAPI = {
   },
   snapshot: () => call('snapshot'),
   document: (id) => call('document', id),
+  exportDocument: (id, format) => call('document-export', id, format),
   searchDocuments: (query) => call('search-documents', query),
   task: (id) => call('task', id),
   search: (q) => call('search', q),

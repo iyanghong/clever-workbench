@@ -1,34 +1,24 @@
 import { connectionAddress, systemDocuments } from '../src/ledger-fields';
-import fs from 'node:fs';
-import path from 'node:path';
-import { randomUUID } from 'node:crypto';
-import { pipeline } from 'node:stream/promises';
-import type { Readable } from 'node:stream';
-import { ZipFile } from 'yazl';
 import { text, type Store } from './store';
-import { exportImageNames, portableMarkdown } from './export-markdown';
-import type { Vault } from './vault';
 import {
-  exportFormatLabels,
-  type ExportFormat,
-  type SystemExportOptions,
-  type SystemExportResult,
-} from '../src/export-types';
+  escapeMarkdown as escape,
+  markdownHeading as heading,
+  portableMarkdown,
+} from './export-markdown';
+import {
+  ExportFiles,
+  exportBasename,
+  exportExtension,
+  fileLink,
+  type ExportDocument,
+} from './export-files';
+import type { Vault } from './vault';
+import type { SystemExportOptions } from '../src/export-types';
 import { secretLabels } from '../src/vault-types';
 import type { ObjectContext } from '../src/ledger-types';
 import { scopeFor, type ScopeKind } from '../src/ledger-workspace-types';
 import { taskTimeBoundary, validateTaskTime, type TaskTime } from '../src/task-time';
 
-type ExportDocument = { name: string; markdown: string };
-export type DocumentRenderer = (
-  format: Exclude<ExportFormat, 'markdown'>,
-  markdown: string,
-  images: Map<string, Buffer>,
-  bundleLinks?: ReadonlyMap<string, string>,
-) => Promise<Buffer>;
-const escape = (value: string) =>
-  value.replace(/&/g, '&amp;').replace(/[\\`*_{}\[\]<>#|!]/g, '\\$&');
-const heading = (value: string) => escape(value.replace(/\s+/g, ' '));
 const date = (value: number | null) =>
   value === null ? '—' : new Date(value).toISOString().replace('T', ' ').slice(0, 19);
 const plannedDate = (value?: TaskTime | null) =>
@@ -40,24 +30,8 @@ const table = (rows: [string, string][]) =>
     .join('\n') +
   '\n\n';
 function filename(title: string, index: number) {
-  const name =
-    Array.from(
-      title
-        .normalize('NFC')
-        .replace(/[<>:"/\\|?*\x00-\x1f]/g, '_')
-        .replace(/[. ]+$/g, ''),
-    )
-      .slice(0, 40)
-      .join('') || '未命名';
-  return `${String(index + 1).padStart(3, '0')}-${name}`;
+  return `${String(index + 1).padStart(3, '0')}-${exportBasename(title) || '未命名'}`;
 }
-const fileLink = (name: string) =>
-  name
-    .split('/')
-    .map((part) =>
-      encodeURIComponent(part).replace(/[()]/g, (c) => `%${c.charCodeAt(0).toString(16)}`),
-    )
-    .join('/');
 function code(value: string) {
   const length = Math.max(3, ...[...value.matchAll(/`+/g)].map((match) => match[0].length + 1));
   const fence = '`'.repeat(length);
@@ -65,17 +39,11 @@ function code(value: string) {
 }
 
 export class SystemExports {
-  private busy = false;
-  private idleWaiters = new Set<() => void>();
   constructor(
     private store: Store,
     private vault: Vault,
-    private renderDocument?: DocumentRenderer,
+    private files = new ExportFiles(store),
   ) {}
-  whenIdle() {
-    if (!this.busy) return Promise.resolve();
-    return new Promise<void>((resolve) => this.idleWaiters.add(resolve));
-  }
 
   validate(options: SystemExportOptions) {
     if (!options || typeof options !== 'object') throw new Error('导出选项无效。');
@@ -111,7 +79,7 @@ export class SystemExports {
       systemDocuments(this.store.snapshot(), options.systemId).length > 0;
     if (hasDocuments) return 'zip';
     if (options.formats.length !== 1) throw new Error('单文件导出请选择一种文件格式。');
-    return options.formats[0] === 'markdown' ? 'md' : options.formats[0];
+    return exportExtension(options.formats[0]);
   }
 
   private collect(options: SystemExportOptions) {
@@ -128,11 +96,6 @@ export class SystemExports {
       account.secretKinds.some((kind) => options.secretKinds.includes(kind)),
     );
     const assertSession = hasSecrets ? this.vault.authorizeSecretOperation() : () => {};
-    const generation = this.store.generation;
-    const assertCurrent = () => {
-      if (this.store.generation !== generation) throw new Error('资料库已切换，请重新导出。');
-      assertSession();
-    };
     const environmentName = (id: string | null | undefined) =>
       snapshot.environments.find((item) => item.id === id)?.name ?? '系统通用';
     const range = (
@@ -424,104 +387,10 @@ export class SystemExports {
       });
     }
     documents.unshift({ name: '系统总览.md', markdown: overview });
-    const assets = new Map<string, Buffer>();
-    for (const document of documents)
-      for (const name of exportImageNames(document.markdown)) {
-        if (!assets.has(name)) {
-          try {
-            assets.set(name, fs.readFileSync(path.join(this.store.directory, 'assets', name)));
-          } catch {
-            throw new Error('文档引用的图片无法读取，请修复图片后再导出。');
-          }
-        }
-      }
-    return { documents, assets, assertCurrent };
+    return { documents, formats: options.formats, check: assertSession };
   }
 
-  async write(options: SystemExportOptions, target: string): Promise<SystemExportResult> {
-    if (this.busy) throw new Error('正在导出系统资料，请稍后再试。');
-    this.busy = true;
-    const temporary = path.join(path.dirname(target), `.workbench-export-${randomUUID()}.tmp`);
-    let stream: Readable | undefined;
-    let writing: Promise<void> | undefined;
-    try {
-      const { documents, assets, assertCurrent } = this.collect(options);
-      const singleDocument = documents.length === 1;
-      const render = async (format: ExportFormat, document: ExportDocument) => {
-        assertCurrent();
-        let bytes: Buffer;
-        if (format === 'markdown') {
-          const prefix = document.name.includes('/') ? '../图片/' : '图片/';
-          bytes = Buffer.from(
-            portableMarkdown(
-              document.markdown,
-              singleDocument
-                ? (name) =>
-                    `data:image/${path.extname(name).slice(1).replace('jpg', 'jpeg')};base64,${assets.get(name)!.toString('base64')}`
-                : prefix,
-            ),
-          );
-        } else {
-          if (!this.renderDocument) throw new Error('当前环境无法生成所选文档格式。');
-          const bundleLinks = new Map(
-            document.name === '系统总览.md'
-              ? documents
-                  .filter((d) => d.name.startsWith('文档/'))
-                  .map((d) => [fileLink(d.name), fileLink(d.name.replace(/\.md$/, `.${format}`))])
-              : [],
-          );
-          bytes = await this.renderDocument(format, document.markdown, assets, bundleLinks);
-        }
-        assertCurrent();
-        return bytes;
-      };
-      if (singleDocument) {
-        const bytes = await render(options.formats[0], documents[0]);
-        await fs.promises.writeFile(temporary, bytes, { flag: 'wx', mode: 0o600 });
-        assertCurrent();
-        fs.renameSync(temporary, target);
-        return { path: target, files: 1 };
-      }
-      const zip = new ZipFile();
-      stream = zip.outputStream as Readable;
-      zip.on('error', (error) => stream?.destroy(error));
-      writing = pipeline(stream, fs.createWriteStream(temporary, { flags: 'wx', mode: 0o600 }));
-      let writeError: unknown;
-      void writing.catch((error) => {
-        writeError = error;
-      });
-      let fileCount = 0;
-      for (const format of options.formats) {
-        for (const document of documents) {
-          if (writeError) throw writeError;
-          const bytes = await render(format, document);
-          zip.addBuffer(
-            bytes,
-            `${exportFormatLabels[format]}/${document.name.replace(/\.md$/, format === 'markdown' ? '.md' : `.${format}`)}`,
-          );
-          fileCount++;
-        }
-        if (format === 'markdown' && !singleDocument)
-          for (const [name, bytes] of assets) {
-            zip.addBuffer(bytes, `Markdown/图片/${name}`);
-            fileCount++;
-          }
-      }
-      zip.end();
-      await writing;
-      assertCurrent();
-      fs.renameSync(temporary, target);
-      return { path: target, files: fileCount };
-    } finally {
-      stream?.destroy();
-      await writing?.catch(() => {});
-      try {
-        fs.rmSync(temporary, { force: true });
-      } finally {
-        this.busy = false;
-        for (const resolve of this.idleWaiters) resolve();
-        this.idleWaiters.clear();
-      }
-    }
+  write(options: SystemExportOptions, target: string) {
+    return this.files.writeFiles(target, () => this.collect(options));
   }
 }
