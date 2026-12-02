@@ -252,7 +252,7 @@ test('技术文档单篇导出等待编辑和图片，三种格式可在普通�
     await page.getByRole('button', { name: 'Markdown 源码', exact: true }).click();
     const source = page.getByLabel('Markdown 源码内容');
     await source.fill(
-      '## 复核结果\n\n已完成复核。\n\n| 项目 | 状态 |\n| --- | --- |\n| 接口 | 正常 |\n\n```sh\ncheck-status\n```',
+      '## 复核结果\n\n 已完成复核。\n  /demo/path\n\n| 项目 | 状态 |\n| --- | --- |\n| 接口 | 正常 |\n\n```sh\ncheck-status\n```',
     );
     await source.press('ControlOrMeta+End');
     await page.getByRole('button', { name: '插入图片', exact: true }).click();
@@ -338,6 +338,15 @@ test('技术文档单篇导出等待编辑和图片，三种格式可在普通�
       .poll(() => fs.readFile(path.join(output, '系统运行手册.md'), 'utf8').catch(() => ''))
       .toContain('另一篇文档独有的内容');
     expect(await fs.readFile(markdownPath, 'utf8')).toBe(markdown);
+    await page.getByRole('button', { name: '文档 巡检/记录', exact: true }).click();
+    const rich = page.getByRole('textbox', { name: '工作内容' });
+    await expect(rich).toContainText('/demo/path');
+    const picture = rich.getByRole('img', { name: '现场.png', exact: true });
+    await expect(picture).toHaveJSProperty('naturalWidth', 128);
+    await page.getByRole('button', { name: 'Markdown 源码', exact: true }).click();
+    await expect(source).toHaveValue(originalSource);
+    await page.getByRole('button', { name: '即时排版', exact: true }).click();
+    await expect(picture).toBeVisible();
   } finally {
     await app.close();
     await fs.rm(directory, { recursive: true, force: true });

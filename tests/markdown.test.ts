@@ -1,7 +1,35 @@
 import { expect, test } from 'vitest';
-import { loadMarkdown, writeMarkdown, markdownSourceReason } from '../src/shared/markdown';
+import {
+  loadMarkdown,
+  writeMarkdown,
+  markdownMeaning,
+  markdownSourceReason,
+} from '../src/shared/markdown';
 
 const image = `workbench-asset://image/${'a'.repeat(64)}.png`;
+test('带图正文的普通段首和软换行两侧允许排版器整理空格', () => {
+  const picture = `![截图](${image})`;
+  const expected = markdownMeaning(`${picture}\n\n目录：  /demo\n下一行`);
+  for (const indent of [' ', '  ', '   ']) {
+    expect(markdownMeaning(`${picture}\r\n\r\n${indent}目录：  /demo \r\n${indent}下一行 `)).toBe(
+      expected,
+    );
+  }
+});
+
+test('保留代码缩进、硬换行、链接标题和行内文字的空格差异', () => {
+  for (const [source, changed] of [
+    ['    目录', '目录'],
+    ['```text\n  目录\n```', '```text\n目录\n```'],
+    ['甲  \n乙', '甲\n乙'],
+    ['**甲** 乙', '**甲**乙'],
+    ['\u00a0目录', '目录'],
+    ['[说明](https://example.test "甲\n  乙")', '[说明](https://example.test "甲\n乙")'],
+  ]) {
+    expect(markdownMeaning(source)).not.toBe(markdownMeaning(changed));
+  }
+});
+
 test('表格、代码语言、勾选状态及本地图片在源码往返后保留语义', () => {
   const source = `## 排障方案\n\n**原因**：连接池不足。\n\n| 环境 | 端口 |\n| --- | ---: |\n| 生产 | 6379 |\n| 测试 | 6380 |\n\n\`\`\`sql\nselect 1;\n\`\`\`\n\n- [x] 已定位\n- [ ] 待验证\n  - [ ] 检查日志\n\n![截图](${image})\n`;
   const loaded = loadMarkdown(source);

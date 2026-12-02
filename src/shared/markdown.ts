@@ -27,7 +27,23 @@ export function markdownExtensions() {
 const extensions = markdownExtensions();
 const manager = new MarkdownManager({ extensions });
 const schema = getSchema(extensions);
-const standard = new Marked();
+// Vditor drops ordinary spaces at the edges of prose lines. Ignore them only
+// for comparison, after Markdown has distinguished code and hard breaks.
+const standard = new Marked({
+  walkTokens(token) {
+    if (token.type !== 'text' || !token.text.includes('\n')) return;
+    const text: string = token.text;
+    token.text = text.replace(/[ \t]+/g, (padding, start) =>
+      text[start - 1] === '\n' || text[start + padding.length] === '\n' ? '' : padding,
+    );
+  },
+  renderer: {
+    paragraph({ tokens }) {
+      const inline = this.parser.parseInline(tokens).replace(/^[ \t]+|[ \t]+$/g, '');
+      return `<p>${inline}</p>\n`;
+    },
+  },
+});
 const empty = (): JSONContent => ({ type: 'doc', content: [{ type: 'paragraph' }] });
 const known = new Set([
   'checkbox',
