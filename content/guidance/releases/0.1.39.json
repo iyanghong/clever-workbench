@@ -1,0 +1,79 @@
+{
+  "schemaVersion": 1,
+  "kind": "release",
+  "operationChange": "changed",
+  "summary": "品牌旁的更新下载进度改为动态圆环，悬停只显示百分比；带图技术文档重新打开后会继续显示本地图片。",
+  "changes": [
+    {
+      "id": "update-download-progress",
+      "summary": "下载更新时查看品牌旁的进度环；将鼠标移到圆环上查看当前百分比，点击仍可打开更新详情。",
+      "guideIds": [
+        "application-update"
+      ]
+    },
+    {
+      "id": "reopen-document-images",
+      "summary": "保存带图文档后再次打开，图片会在正文中显示并可预览，不再只看到图片链接。",
+      "guideIds": [
+        "editor-images"
+      ]
+    }
+  ],
+  "review": {
+    "status": "completed-with-gaps",
+    "reviewer": "Codex（本机自动化桌面核对）",
+    "checkedAt": "2026-12-07T19:50:06+08:00",
+    "source": "d4b270af65b5b105987241e84dff1a414cc27c90",
+    "environment": "macOS Apple Silicon，使用独立工作树构建和系统临时目录中的隔离资料；更新进度使用模拟状态事件，文档使用示例图片。",
+    "checks": [
+      {
+        "guideId": "application-update",
+        "stepIds": [
+          "download"
+        ],
+        "result": "passed",
+        "evidence": "在 Electron 中注入 50%、97% 和未知总大小的下载状态，核对圆环、仅显示百分比的悬停提示、宽窄侧栏、深浅主题、Esc 与焦点返回、减少动态效果；生产构建通过。此项未执行真实下载。"
+      },
+      {
+        "guideId": "editor-images",
+        "stepIds": [
+          "verify"
+        ],
+        "result": "passed",
+        "evidence": "带图技术文档的桌面回归在保存并重新打开后确认正文图片实际加载且 Markdown 源码保留；完整单元测试 302 项通过、3 项跳过。"
+      },
+      {
+        "guideId": "application-update",
+        "stepIds": [
+          "check",
+          "retry",
+          "restart-choice",
+          "prepare",
+          "verify"
+        ],
+        "result": "not-verified",
+        "evidence": "本次只修改下载中的进度入口；其余步骤未进行完整的真实 GitHub 下载、备份、替换及新版健康验收。既有界面回归通过不等同于这些步骤的端到端验收。"
+      },
+      {
+        "guideId": "editor-images",
+        "stepIds": [
+          "choose",
+          "paste",
+          "drop",
+          "wait",
+          "preview"
+        ],
+        "result": "not-verified",
+        "evidence": "本次针对带图文档重新打开后的显示回归；图片文件选择、粘贴、拖入、导入中提示和原图预览未逐项完整重验。"
+      }
+    ],
+    "knownGaps": [
+      "目标版本尚未公开，本机进度环仅验证模拟下载状态；真实 GitHub 下载与原位安装须在发布后使用隔离旧安装版验收。",
+      "本机未对本次新版本安装包执行系统授权和健康启动验收；GitHub Actions 的安装版检查与发布后的真实更新验收需分别记录。"
+    ]
+  },
+  "version": "0.1.39",
+  "tag": "v0.1.39",
+  "sourceSha": "b1b9715fa999fa24210f4b86cd4dc460a0cc6a7c",
+  "publication": "pending"
+}

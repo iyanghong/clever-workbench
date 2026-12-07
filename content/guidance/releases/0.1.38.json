@@ -73,5 +73,10 @@
   "version": "0.1.38",
   "tag": "v0.1.38",
   "sourceSha": "83379d1ed84c79ad805fa18fd4e76b9b464dbbe3",
-  "publication": "pending"
+  "publication": "published",
+  "publicationEvidence": {
+    "releaseId": 464864370,
+    "publishedAt": "2026-12-01T14:03:41Z",
+    "releaseSha": "48f37d541b208d555e6b91bae05546a495cbd634"
+  }
 }
