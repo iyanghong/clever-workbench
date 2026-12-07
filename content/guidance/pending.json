@@ -2,72 +2,54 @@
   "schemaVersion": 1,
   "kind": "release-draft",
   "operationChange": "changed",
-  "summary": "技术文档支持单篇导出 PDF、Word 和 Markdown。编辑区把归属字段收进“文档属性”，为正文留出更多空间。",
+  "summary": "品牌旁的更新下载进度改为动态圆环，悬停只显示百分比；带图技术文档重新打开后会继续显示本地图片。",
   "changes": [
     {
-      "id": "export-one-document",
-      "summary": "打开一篇通用或系统文档，点击右上角的“导出文档”，选择 PDF、Word 或 Markdown。工作台先保存当前编辑和正在导入的图片，再将标题、正文和本地图片写入一个文件。",
-      "guideIds": [
-        "documents-and-editor"
-      ]
+      "id": "update-download-progress",
+      "summary": "下载更新时查看品牌旁的进度环；将鼠标移到圆环上查看当前百分比，点击仍可打开更新详情。",
+      "guideIds": ["application-update"]
     },
     {
-      "id": "simplify-document-editor",
-      "summary": "标题下方显示当前归属和保存状态。展开“文档属性”可调整系统、项目、环境或资源，也可查看创建日期。正文上方可插图、设置格式，或切换到等宽字体的 Markdown 源码。",
-      "guideIds": [
-        "documents-and-editor"
-      ]
+      "id": "reopen-document-images",
+      "summary": "保存带图文档后再次打开，图片会在正文中显示并可预览，不再只看到图片链接。",
+      "guideIds": ["editor-images"]
     }
   ],
   "review": {
     "status": "completed-with-gaps",
     "reviewer": "Codex（本机自动化桌面核对）",
-    "checkedAt": "2026-12-01T21:38:59+08:00",
-    "source": "9e2935e8fc6f7c75d5428ad2a5326e3780cefade",
-    "environment": "macOS Apple Silicon，使用独立检出的功能源码、签名打包应用和临时资料目录。桌面测试使用模拟钥匙串和自动选择的测试文件路径。",
+    "checkedAt": "2026-12-07T19:50:06+08:00",
+    "source": "d4b270af65b5b105987241e84dff1a414cc27c90",
+    "environment": "macOS Apple Silicon，使用独立工作树构建和系统临时目录中的隔离资料；更新进度使用模拟状态事件，文档使用示例图片。",
     "checks": [
       {
-        "guideId": "documents-and-editor",
-        "stepIds": [
-          "export"
-        ],
+        "guideId": "application-update",
+        "stepIds": ["download"],
         "result": "passed",
-        "evidence": "从普通和专注模式导出，等待图片导入后核对 Markdown 的内嵌图片、Word 的正文与图片以及 PDF 的文件签名与图片。取消和保存失败时，目标文件保持完好。"
+        "evidence": "在 Electron 中注入 50%、97% 和未知总大小的下载状态，核对圆环、仅显示百分比的悬停提示、宽窄侧栏、深浅主题、Esc 与焦点返回、减少动态效果；生产构建通过。此项未执行真实下载。"
       },
       {
-        "guideId": "documents-and-editor",
-        "stepIds": [
-          "create",
-          "write",
-          "scope",
-          "search",
-          "system",
-          "context",
-          "return"
-        ],
+        "guideId": "editor-images",
+        "stepIds": ["verify"],
         "result": "passed",
-        "evidence": "新建通用和系统文档，按范围和正文查找记录，从资源详情创建文档并返回关联台账。在宽窄窗口展开属性，检查系统、项目、环境和资源字段，验证系统归属调整和重启后的正文。"
+        "evidence": "带图技术文档的桌面回归在保存并重新打开后确认正文图片实际加载且 Markdown 源码保留；完整单元测试 302 项通过、3 项跳过。"
       },
       {
-        "guideId": "documents-and-editor",
-        "stepIds": [
-          "focus",
-          "outline"
-        ],
-        "result": "passed",
-        "evidence": "验证专注模式的进入与退出、键盘操作、大纲弹出、左侧和右侧布局切换及重启后记住布局。核对标题与正文及 Markdown 源码的左边距。"
+        "guideId": "application-update",
+        "stepIds": ["check", "retry", "restart-choice", "prepare", "verify"],
+        "result": "not-verified",
+        "evidence": "本次只修改下载中的进度入口；其余步骤未进行完整的真实 GitHub 下载、备份、替换及新版健康验收。既有界面回归通过不等同于这些步骤的端到端验收。"
       },
       {
-        "guideId": "documents-and-editor",
-        "stepIds": [
-          "retry"
-        ],
-        "result": "passed",
-        "evidence": "导入缺失图片引用后观察到保存失败，点击重试仍保留输入。修正引用后重新保存，读回了修正后的文档正文。"
+        "guideId": "editor-images",
+        "stepIds": ["choose", "paste", "drop", "wait", "preview"],
+        "result": "not-verified",
+        "evidence": "本次针对带图文档重新打开后的显示回归；图片文件选择、粘贴、拖入、导入中提示和原图预览未逐项完整重验。"
       }
     ],
     "knownGaps": [
-      "本次发布提供 macOS Apple Silicon 安装包。Windows 桌面操作未做本机实测。"
+      "目标版本尚未公开，本机进度环仅验证模拟下载状态；真实 GitHub 下载与原位安装须在发布后使用隔离旧安装版验收。",
+      "本机未对本次新版本安装包执行系统授权和健康启动验收；GitHub Actions 的安装版检查与发布后的真实更新验收需分别记录。"
     ]
   }
 }
