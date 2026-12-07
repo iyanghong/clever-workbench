@@ -101,6 +101,17 @@
   color: var(--accent);
   background: var(--selected);
 }
+.sidebar .update-badge.is-downloading {
+  width: 28px;
+  height: 28px;
+  min-height: 28px;
+  padding: 0;
+  background: transparent;
+}
+.sidebar .update-badge.is-downloading:is(:hover, :focus-visible) {
+  background: transparent;
+  box-shadow: none;
+}
 .sidebar.ant-layout-sider-collapsed .brand {
   position: relative;
 }
@@ -128,6 +139,9 @@
   width: 52px;
   padding-inline: 0;
   justify-content: center;
+}
+.sidebar.ant-layout-sider-collapsed .update-badge.is-downloading {
+  width: 28px;
 }
 .workspace-shell.ant-layout {
   min-width: 0;

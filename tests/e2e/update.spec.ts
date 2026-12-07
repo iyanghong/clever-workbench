@@ -406,11 +406,91 @@ test('手动检查仅在设置中，新版按钮显示在品牌旁并保留下�
       'aria-valuenow',
       '50',
     );
-    await expect(badge).toBeVisible();
+    await expect(badge).toHaveText('');
+    await expect(badge.locator('.update-badge-ring')).toHaveAttribute('style', /50%/);
+    await expect(badge).toHaveAttribute('aria-label', /50%/);
+    await expect(page.locator('.brand-caption > span')).toHaveCount(1);
     await page.keyboard.press('Escape');
     await expect(badge).toBeFocused();
+    const tooltip = page.getByRole('tooltip');
+    await expect(tooltip).toBeHidden();
+    await badge.hover();
+    await expect(tooltip).toHaveText('50%');
+    await expect(badge).toHaveCSS('box-shadow', 'none');
+    await expect(badge).toHaveCSS('outline-style', 'none');
+    await expect(badge).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
+    const ring = badge.locator('.update-badge-ring');
+    await expect
+      .poll(() => ring.evaluate((element) => element.getBoundingClientRect().width))
+      .toBeGreaterThan(20);
+    await page
+      .locator('.brand')
+      .screenshot({ path: info.outputPath('update-entry-progress-hover-dark-narrow.png') });
+    await show({
+      status: 'downloading',
+      currentVersion,
+      release,
+      progress: { received: 124160000, total: 128000000 },
+    });
+    await expect(dialog).toHaveCount(0);
+    await expect(badge).toHaveText('');
+    await expect(badge.locator('.update-badge-ring')).toHaveAttribute('style', /97%/);
+    await expect(tooltip).toHaveText('97%');
+    await tooltip.screenshot({ path: info.outputPath('update-progress-hover.png') });
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await expect(ring).toHaveCSS('transition-duration', '0s');
+    await expect(ring).toHaveCSS('transform', 'none');
+    await page.emulateMedia({ reducedMotion: 'no-preference' });
+    await page.mouse.move(600, 400);
+    await expect(tooltip).toBeHidden();
+    await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+    const progressButton = await badge.boundingBox();
+    expect(progressButton!.x + progressButton!.width).toBeLessThanOrEqual(
+      sidebar!.x + sidebar!.width,
+    );
+    await page
+      .locator('.brand')
+      .screenshot({ path: info.outputPath('update-entry-progress-dark-narrow.png') });
+    await page.setViewportSize({ width: 1200, height: 800 });
+    await expect(badge).toHaveText('');
+    await page
+      .locator('.brand')
+      .screenshot({ path: info.outputPath('update-entry-progress-dark-wide.png') });
+    await page.evaluate(() => window.desktop.mutate({ type: 'settings', theme: 'light' }));
+    await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
+    await page
+      .locator('.brand')
+      .screenshot({ path: info.outputPath('update-entry-progress-light-wide.png') });
+    await badge.hover();
+    await expect(tooltip).toHaveText('97%');
+    await expect(badge).toHaveCSS('box-shadow', 'none');
+    await page
+      .locator('.brand')
+      .screenshot({ path: info.outputPath('update-entry-progress-hover-light-wide.png') });
+    await page.mouse.move(600, 400);
+    await expect(tooltip).toBeHidden();
+    await page.evaluate(() => window.desktop.mutate({ type: 'settings', theme: 'dark' }));
+    await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
+    await page.setViewportSize({ width: 850, height: 620 });
+    await expect(badge).toHaveText('');
+    await show({
+      status: 'downloading',
+      currentVersion,
+      release,
+      progress: { received: 124160000, total: 0 },
+    });
+    await expect(badge).toHaveText('');
+    await expect(badge.locator('.update-badge-ring.is-indeterminate')).toBeVisible();
+    await badge.hover();
+    await expect(tooltip).toHaveText('进度未知');
+    await show({
+      status: 'downloading',
+      currentVersion,
+      release,
+      progress: { received: 124160000, total: 128000000 },
+    });
     await badge.click();
-    await expect(dialog.getByText('50%', { exact: true })).toBeVisible();
+    await expect(dialog.getByText('97%', { exact: true })).toBeVisible();
     await show({ status: 'ready', currentVersion, release });
     const restart = page.getByRole('dialog', { name: '更新已准备好', exact: true });
     await expect(
@@ -418,6 +498,7 @@ test('手动检查仅在设置中，新版按钮显示在品牌旁并保留下�
     ).toBeInViewport();
     await expect(dialog).toHaveCount(0);
     await restart.getByRole('button', { name: '稍后重启', exact: true }).click();
+    await expect(page.locator('.brand-caption > span')).toHaveCount(1);
     await expect(badge).toBeVisible();
     await show({
       status: 'error',

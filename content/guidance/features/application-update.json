@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "kind": "feature",
   "id": "application-update",
-  "revision": 4,
+  "revision": 5,
   "title": "检查与安装应用更新",
   "platforms": ["darwin"],
   "placements": ["settings-about"],
@@ -35,7 +35,7 @@
       "id": "download",
       "title": "下载并校验更新",
       "action": "当前位置允许自动安装时，查看更新说明，点击“下载更新”，等待下载和校验结束。下载期间可以继续工作，也可以点击“取消下载”。",
-      "expectedResult": "显示下载进度与尝试次数；连接中断时有限自动重试，符合安全条件时继续使用已下载部分。完整校验通过后显示“更新已准备好”，此时应用尚未升级。"
+      "expectedResult": "下载期间品牌旁的更新入口显示实时进度环，鼠标悬停只显示百分比；更新弹窗中可查看下载量与尝试次数。连接中断时有限自动重试，符合安全条件时继续使用已下载部分。完整校验通过后显示“更新已准备好”，此时应用尚未升级。"
     },
     {
       "id": "retry",

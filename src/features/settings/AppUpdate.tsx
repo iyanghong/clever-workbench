@@ -1,4 +1,4 @@
-import { Button, Collapse, Progress } from 'antd';
+import { Button, Collapse, Progress, Tooltip } from 'antd';
 import { GuidanceButton } from '../guidance/Guidance';
 import { useEffect, useRef, useState } from 'react';
 import {
@@ -60,6 +60,16 @@ const labels: Record<UpdateSnapshot['status'], string> = {
   available: '有新版本',
   error: '更新失败',
 };
+function downloadPercent(progress: UpdateSnapshot['progress']) {
+  if (
+    !progress ||
+    !Number.isFinite(progress.received) ||
+    !Number.isFinite(progress.total) ||
+    progress.total <= 0
+  )
+    return null;
+  return Math.min(100, Math.max(0, Math.floor((progress.received / progress.total) * 100)));
+}
 const descriptions: Partial<Record<UpdateSnapshot['status'], string>> = {
   'up-to-date': '当前没有需要安装的正式更新。',
   available: '新版本已发布，下载完成后可自行选择重启时间。',
@@ -143,10 +153,7 @@ export function UpdateDetails({
     (status && descriptions[status]) ||
     '在这里检查正式版本，查看更新内容与安装记录。';
   const progress = state?.progress;
-  const percent =
-    progress && progress.total > 0
-      ? Math.min(100, Math.floor((progress.received / progress.total) * 100))
-      : null;
+  const percent = downloadPercent(progress);
   return (
     <div className="update-details" data-tone={tone}>
       <div className="update-identity">
@@ -386,6 +393,10 @@ export function UpdateBadge({ state }: { state: UpdateSnapshot | null }) {
   const notified = useRef<string | undefined>(undefined);
   const version = state?.release?.version;
   const preparedId = state?.preparedId ?? version;
+  const downloading = state?.status === 'downloading';
+  const progress = downloading ? state?.progress : undefined;
+  const percent = downloadPercent(progress);
+  const downloadHint = percent === null ? '进度未知' : `${percent}%`;
   useEffect(() => {
     if (state?.status === 'downloading') notified.current = undefined;
     if (state && !['ready', 'preparing', 'installing'].includes(state.status)) setPrompt(false);
@@ -409,20 +420,44 @@ export function UpdateBadge({ state }: { state: UpdateSnapshot | null }) {
   return (
     <>
       {hasUpdate && (
-        <Button
-          htmlType="submit"
-          type="text"
-          className="update-badge"
-          onClick={() => {
-            if (state.status === 'ready') setPrompt(true);
-            else setOpen(true);
-          }}
-          aria-label="查看可用更新"
-          title={`新版本 v${state.release!.version} · ${state.installationIssue ? '需要手动安装更新' : labels[state.status]}`}
-        >
-          <DownloadSimpleIcon size={12} aria-hidden="true" />
-          更新
-        </Button>
+        <Tooltip title={downloading ? downloadHint : null} placement="right">
+          <Button
+            htmlType="submit"
+            type="text"
+            className={`update-badge${downloading ? ' is-downloading' : ''}`}
+            onClick={() => {
+              if (state.status === 'ready') setPrompt(true);
+              else setOpen(true);
+            }}
+            aria-label={downloading ? `更新下载进度：${downloadHint}，查看详情` : '查看可用更新'}
+            title={
+              downloading
+                ? undefined
+                : `新版本 v${state.release!.version} · ${state.installationIssue ? '需要手动安装更新' : labels[state.status]}`
+            }
+          >
+            <span className="update-badge-content">
+              {downloading ? (
+                <span
+                  className={`update-badge-ring${percent === null ? ' is-indeterminate' : ''}`}
+                  style={
+                    percent === null
+                      ? undefined
+                      : {
+                          background: `conic-gradient(var(--accent) ${percent}%, var(--update-badge-track) 0)`,
+                        }
+                  }
+                  aria-hidden="true"
+                />
+              ) : (
+                <>
+                  <DownloadSimpleIcon size={12} aria-hidden="true" />
+                  <span>更新</span>
+                </>
+              )}
+            </span>
+          </Button>
+        </Tooltip>
       )}
       {open && !prompt && (
         <Dialog className="modal update-dialog" title="应用更新" onClose={() => setOpen(false)}>
