@@ -3,7 +3,7 @@
   "kind": "release",
   "operationChange": "none",
   "summary": "修复 macOS 更新成功后可能留下解压副本的问题，减少 Spotlight 里的重复应用图标。",
-  "noOperationReason": "安装 v0.1.40 后，由该版本发起的后续应用内更新会在新版确认启动后自动清理本次旧应用和安装包。已有的灰色搜索记录由 macOS 刷新。",
+  "noOperationReason": "安装此版本后，由该版本发起的后续应用内更新会在新版确认启动后自动清理本次旧应用和安装包。已有的灰色搜索记录由 macOS 刷新。",
   "changes": [],
   "review": {
     "status": "completed-with-gaps",
@@ -34,8 +34,8 @@
       "单路径注销无法移除所有已有灰色图标。Spotlight 对失效记录的显示时机由 macOS 决定。"
     ]
   },
-  "version": "0.1.40",
-  "tag": "v0.1.40",
-  "sourceSha": "380552ee3e9d832ab48f7029b2bec6456175023a",
+  "version": "0.1.41",
+  "tag": "v0.1.41",
+  "sourceSha": "41cbc851ecd6ab136b965352020e459c095cd95c",
   "publication": "pending"
 }
