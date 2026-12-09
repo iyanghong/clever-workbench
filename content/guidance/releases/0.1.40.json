@@ -1,0 +1,41 @@
+{
+  "schemaVersion": 1,
+  "kind": "release",
+  "operationChange": "none",
+  "summary": "修复 macOS 更新成功后可能留下解压副本的问题，减少 Spotlight 里的重复应用图标。",
+  "noOperationReason": "安装 v0.1.40 后，由该版本发起的后续应用内更新会在新版确认启动后自动清理本次旧应用和安装包。已有的灰色搜索记录由 macOS 刷新。",
+  "changes": [],
+  "review": {
+    "status": "completed-with-gaps",
+    "reviewer": "Codex（本机验证）",
+    "checkedAt": "2026-12-09T09:02:54+08:00",
+    "source": "8fc291f81cce383460500f2eebfe6284bd5df037",
+    "environment": "macOS Apple Silicon，使用隔离应用和资料目录验证更新助手。下载边界使用本地 HTTP 夹具和实际构建的 macOS ZIP。",
+    "checks": [
+      {
+        "guideId": "application-update",
+        "stepIds": [
+          "download"
+        ],
+        "result": "passed",
+        "evidence": "验证新下载包的解压副本放在 Spotlight 跳过的目录。原生 Electron 续传、SHA-256 和应用签名验证通过。"
+      },
+      {
+        "guideId": "application-update",
+        "stepIds": [
+          "verify"
+        ],
+        "result": "passed",
+        "evidence": "在隔离测试应用中核对启动后的清理。成功时移除本次旧应用、ZIP 和解压目录，替换失败或路径存在符号链接时保留恢复材料。303 项单元测试通过，3 项跳过。"
+      }
+    ],
+    "knownGaps": [
+      "正式 Release 的真实 GitHub 下载及校验需在发布后验证。旧安装版发起升级时由其内置的旧助手负责安装。",
+      "单路径注销无法移除所有已有灰色图标。Spotlight 对失效记录的显示时机由 macOS 决定。"
+    ]
+  },
+  "version": "0.1.40",
+  "tag": "v0.1.40",
+  "sourceSha": "380552ee3e9d832ab48f7029b2bec6456175023a",
+  "publication": "pending"
+}
