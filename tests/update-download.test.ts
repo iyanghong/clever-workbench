@@ -289,6 +289,9 @@ test('download verifies a release and exposes a complete bundle only to main pro
     expect((await update.download()).status).toBe('ready');
     const prepared = update.preparedUpdate()!;
     expect(prepared.version).toBe('0.2.0');
+    expect(path.relative(prepared.stageDirectory, prepared.appPath)).toBe(
+      path.join('unpacked.noindex', 'Clever Workbench.app'),
+    );
     expect(
       await fs.readFile(path.join(prepared.appPath, 'Contents/MacOS/Clever Workbench'), 'utf8'),
     ).toBe('executable');

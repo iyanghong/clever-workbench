@@ -530,6 +530,35 @@ test('a partial download older than 24 hours is discarded before requesting the 
   }
 });
 
+test('an interrupted extraction is replaced before preparing another update', async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'update-interrupted-extraction-'));
+  const zip = await bundle();
+  try {
+    const first = privateUpdater(root, zip, () => new Response(brokenStream(zip, 16)));
+    await first.updates.check();
+    expect((await first.updates.download()).status).toBe('error');
+    const unpacked = path.join(root, 'partial-v0.2.0', 'unpacked.noindex');
+    await fs.mkdir(unpacked);
+    await fs.writeFile(path.join(unpacked, 'incomplete-bundle'), 'abandoned extraction');
+
+    const second = privateUpdater(root, zip, () => new Response(new Uint8Array(zip)));
+    await second.updates.check();
+    expect((await second.updates.download()).status).toBe('ready');
+    expect(second.ranges).toEqual([null]);
+    await expect(
+      fs.stat(
+        path.join(
+          second.updates.preparedUpdate()!.stageDirectory,
+          'unpacked.noindex',
+          'incomplete-bundle',
+        ),
+      ),
+    ).rejects.toMatchObject({ code: 'ENOENT' });
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
 test('a modified retained prefix cannot become an installable package', async () => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'update-corrupt-prefix-'));
   const zip = await bundle();

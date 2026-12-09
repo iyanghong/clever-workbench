@@ -5,6 +5,7 @@ import { createHash } from 'node:crypto';
 
 const lifetime = 24 * 60 * 60 * 1000;
 const partialName = /^partial-v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
+export const unpackedDirectoryName = 'unpacked.noindex';
 
 interface Identity {
   version: string;
@@ -32,7 +33,14 @@ async function inspect(directory: string) {
   const stat = await fs.lstat(directory);
   if (!owned(stat, true)) throw Error('更新暂存目录不安全，请检查目录权限。');
   const names = await fs.readdir(directory);
-  if (names.some((name) => !['manifest.json', 'update.zip', 'Clever Workbench.app'].includes(name)))
+  if (
+    names.some(
+      (name) =>
+        !['manifest.json', 'update.zip', 'Clever Workbench.app', unpackedDirectoryName].includes(
+          name,
+        ),
+    )
+  )
     throw Error('更新暂存目录含有未知文件，请检查后重试。');
   return names;
 }
@@ -118,7 +126,8 @@ export async function openPartial(root: string, identity: Identity, now = Date.n
       now < manifest.createdAt ||
       now - manifest.createdAt > lifetime ||
       !names.includes('update.zip') ||
-      names.includes('Clever Workbench.app')
+      names.includes('Clever Workbench.app') ||
+      names.includes(unpackedDirectoryName)
     ) {
       await removeOwned(directory);
       existing = false;

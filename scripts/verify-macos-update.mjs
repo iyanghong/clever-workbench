@@ -10,6 +10,7 @@ import {
   lstatSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
+import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import assert from 'node:assert/strict';
 import { fileURLToPath } from 'node:url';
@@ -72,8 +73,13 @@ const current = path.join(root, 'Installed.app');
 const userData = path.join(root, 'profile');
 const stagingRoot = path.join(userData, 'updates/staging');
 mkdirSync(stagingRoot, { recursive: true });
-const stageDirectory = mkdtempSync(path.join(stagingRoot, 'release-'));
-const staged = path.join(stageDirectory, 'Clever Workbench.app');
+const stageDirectory = path.join(stagingRoot, `release-${randomUUID()}`);
+mkdirSync(stageDirectory, { mode: 0o700 });
+const unpacked = process.argv.includes('--legacy-stage')
+  ? stageDirectory
+  : path.join(stageDirectory, 'unpacked.noindex');
+if (unpacked !== stageDirectory) mkdirSync(unpacked, { mode: 0o700 });
+const staged = path.join(unpacked, 'Clever Workbench.app');
 const oldFixture = path.join(root, 'Old.fixture.app');
 const newFixture = path.join(root, 'New.fixture.app');
 const transaction = path.join(root, 'transaction');

@@ -163,6 +163,16 @@ unused_directory() {
       [ ! -s "$transaction/cleanup-lsof-errors" ]
   fi
 }
+# The system tool only accepts existing application paths reliably. Keep the
+# operation local to this install and bound it if Launch Services is busy.
+update_registration() {
+  lsregister=/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister
+  if [ -x "$lsregister" ] && [ -x /usr/bin/perl ]; then
+    if ! /usr/bin/perl -e 'alarm shift; exec @ARGV or exit 127' 4 "$lsregister" "$1" "$2"; then
+      /usr/bin/printf 'Application registration refresh deferred (%s): %s\n' "$1" "$2"
+    fi
+  fi
+}
 cleanup_completed_update() {
   previous_removed=true
   retired_removed=true
@@ -174,6 +184,7 @@ cleanup_completed_update() {
         [ "$(/usr/bin/stat -f %u "$prior")" = "$(/usr/bin/id -u)" ] &&
         [ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$prior/Contents/Info.plist" 2>/dev/null)" = "$installed_id" ] &&
         unused_directory "$prior"; then
+        update_registration -u "$prior"
         /bin/rm -rf "$prior" || removed=false
       else
         removed=false
@@ -184,34 +195,44 @@ cleanup_completed_update() {
       if [ "$prior" = "$previous" ]; then previous_removed=false; else retired_removed=false; fi
     fi
   done
-  stage=$(/usr/bin/dirname "$source_app")
+  source_parent=$(/usr/bin/dirname "$source_app")
+  stage=$source_parent
+  case "$source_parent" in */unpacked.noindex) stage=$(/usr/bin/dirname "$source_parent");; esac
   stage_name=$(/usr/bin/basename "$stage")
   if [ -f "$transaction/user-data-directory" ]; then
     profile=$(/bin/cat "$transaction/user-data-directory")
     staging_root="$profile/updates/staging"
-    # The exact source must be in a private mkdtemp directory beneath our own
-    # staging root. Canonical comparisons reject symlinked ancestors as well.
+    # The exact source must be in this download's private directory. Current
+    # releases use UUIDs and keep the bundle under unpacked.noindex. Older
+    # prepared directories used the six-character mkdtemp suffix.
     if [ ! -L "$profile/updates" ] && [ ! -L "$staging_root" ] &&
       [ ! -L "$stage" ] && [ -d "$stage" ] &&
+      [ ! -L "$source_parent" ] && [ -d "$source_parent" ] &&
+      [ ! -L "$source_app" ] && [ -d "$source_app" ] &&
+      [ "$(/usr/bin/basename "$source_app")" = 'Clever Workbench.app' ] &&
+      [ "$(/usr/bin/stat -f %u "$source_app")" = "$(/usr/bin/id -u)" ] &&
+      [ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$source_app/Contents/Info.plist" 2>/dev/null)" = "$installed_id" ] &&
       [ "$(/usr/bin/stat -f %u "$stage")" = "$(/usr/bin/id -u)" ] &&
       [ "$(/usr/bin/stat -f %Lp "$stage")" = 700 ] &&
       [ "$(/usr/bin/dirname "$stage")" = "$staging_root" ] &&
-      [ "$(cd "$stage" && /bin/pwd -P)" = "$(cd "$profile" && /bin/pwd -P)/updates/staging/$stage_name" ]; then
-      case "$stage_name" in
-        release-??????)
-          case "$target/" in
-            "$stage/"*) ;;
-            *)
-              if unused_directory "$stage"; then
-                if /bin/rm -rf "$stage"; then stage_removed=true; fi
-              fi;;
-          esac;;
+      [ "$(cd "$stage" && /bin/pwd -P)" = "$(cd "$profile" && /bin/pwd -P)/updates/staging/$stage_name" ] &&
+      /usr/bin/printf '%s\n' "$stage_name" | /usr/bin/grep -Eqx 'release-([A-Za-z0-9]{6}|[0-9a-f]{8}-([0-9a-f]{4}-){3}[0-9a-f]{12})'; then
+      case "$target/" in
+        "$stage/"*) ;;
+        *)
+          if unused_directory "$stage"; then
+            if [ "$source_parent" = "$stage" ]; then
+              update_registration -u "$source_app"
+            fi
+            if /bin/rm -rf "$stage"; then stage_removed=true; fi
+          fi;;
       esac
     fi
   fi
   if [ "$stage_removed" = false ]; then
     /usr/bin/printf 'Download cleanup deferred; directory is unknown, unavailable or in use: %s\n' "$stage"
   fi
+  update_registration -f "$target"
   /usr/bin/printf '{"previousRemoved":%s,"retiredRemoved":%s,"stageRemoved":%s}\n' "$previous_removed" "$retired_removed" "$stage_removed" > "$transaction/cleanup.json.next"
   /bin/mv -f "$transaction/cleanup.json.next" "$transaction/cleanup.json"
 }

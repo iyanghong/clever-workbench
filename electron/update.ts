@@ -11,6 +11,7 @@ import {
   openPartial,
   prunePartials,
   resetPartial,
+  unpackedDirectoryName,
 } from './update-partial';
 
 export const RELEASES_URL = 'https://github.com/iyanghong/clever-workbench/releases';
@@ -290,9 +291,12 @@ export class UpdateCoordinator {
       if (digest !== expectedHash) throw Error('更新包校验失败，请重新下载。');
       if (cancelSignal.aborted) throw new DownloadFailure('下载已取消。', 'cancelled');
       this.set({ status: 'verifying', release });
+      // Keep the extracted app out of Spotlight until it reaches its installed path.
+      const unpacked = path.join(directory, unpackedDirectoryName);
+      await fs.mkdir(unpacked, { mode: 0o700 });
       const appPath = await extractBundle(
         partial.filename,
-        directory,
+        unpacked,
         release.version,
         this.options.runCommand ?? runCommand,
       );
