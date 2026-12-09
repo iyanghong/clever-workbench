@@ -425,9 +425,10 @@ test('真实恢复旧业务备份不回退设备提示记录，另一设备恢�
   delete env.ELECTRON_RUN_AS_NODE;
   let app = await electron.launch({ args: ['.'], env });
   try {
-    let page = await app.firstWindow();
-    await page.getByRole('menuitem', { name: '工作台', exact: true }).waitFor();
-    const current = await app.evaluate(({ app }) => app.getVersion());
+    const installedVersion = await app.evaluate(({ app }) => app.getVersion());
+    const [major, minor, patch] = installedVersion.split('.').map(Number);
+    const scenarioVersion = `${major}.${minor}.${patch + 1}`;
+    let page = await versions(app, []);
     const filename = path.join(directory, 'before-guidance.cwb');
     await app.evaluate(({ dialog }, filename) => {
       dialog.showSaveDialog = (async () => ({
@@ -439,12 +440,17 @@ test('真实恢复旧业务备份不回退设备提示记录，另一设备恢�
       await window.desktop.configureBackup('fictional-guidance-backup-password');
       await window.desktop.backup();
     });
+    page = await versions(
+      app,
+      [release(scenarioVersion, '恢复前的版本说明', 'pending')],
+      scenarioVersion,
+    );
     const prompt = page.getByRole('dialog', { name: '版本操作指引', exact: true });
-    await expect(prompt).toBeVisible({ timeout: 5000 });
+    await expect(prompt).toContainText('恢复前的版本说明', { timeout: 5000 });
     await page.keyboard.press('Escape');
     await expect
       .poll(() => page.evaluate(() => window.desktop.guidanceState()))
-      .toMatchObject({ shownThrough: current, persisted: true });
+      .toMatchObject({ shownThrough: scenarioVersion, persisted: true });
     async function restore() {
       await app.evaluate(({ dialog }, filename) => {
         dialog.showOpenDialog = (async () => ({
@@ -462,7 +468,7 @@ test('真实恢复旧业务备份不回退设备提示记录，另一设备恢�
     }
     await restore();
     expect(await page.evaluate(() => window.desktop.guidanceState())).toMatchObject({
-      shownThrough: current,
+      shownThrough: scenarioVersion,
       persisted: true,
     });
     await page.reload();
@@ -470,12 +476,17 @@ test('真实恢复旧业务备份不回退设备提示记录，另一设备恢�
     await expect(page.locator('[data-workbench-dialog]')).toHaveCount(0);
     await app.close();
     app = await electron.launch({ args: ['.'], env: { ...env, CLEVER_WORKBENCH_DATA_DIR: other } });
-    page = await app.firstWindow();
+    page = await versions(app, []);
+    const { shownThrough } = await page.evaluate(() => window.desktop.guidanceState());
     await restore();
     expect(await page.evaluate(() => window.desktop.guidanceState())).toMatchObject({
-      shownThrough: null,
+      shownThrough,
     });
-    page = await versions(app, [release(current, '新设备首次说明', 'pending')]);
+    page = await versions(
+      app,
+      [release(scenarioVersion, '新设备首次说明', 'pending')],
+      scenarioVersion,
+    );
     await expect(page.getByRole('dialog', { name: '版本操作指引', exact: true })).toContainText(
       '新设备首次说明',
       { timeout: 5000 },
