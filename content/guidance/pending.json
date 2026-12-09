@@ -1,55 +1,33 @@
 {
   "schemaVersion": 1,
   "kind": "release-draft",
-  "operationChange": "changed",
-  "summary": "品牌旁的更新下载进度改为动态圆环，悬停只显示百分比；带图技术文档重新打开后会继续显示本地图片。",
-  "changes": [
-    {
-      "id": "update-download-progress",
-      "summary": "下载更新时查看品牌旁的进度环；将鼠标移到圆环上查看当前百分比，点击仍可打开更新详情。",
-      "guideIds": ["application-update"]
-    },
-    {
-      "id": "reopen-document-images",
-      "summary": "保存带图文档后再次打开，图片会在正文中显示并可预览，不再只看到图片链接。",
-      "guideIds": ["editor-images"]
-    }
-  ],
+  "operationChange": "none",
+  "summary": "修复 macOS 更新成功后可能留下解压副本的问题，减少 Spotlight 里的重复应用图标。",
+  "noOperationReason": "安装 v0.1.40 后，由该版本发起的后续应用内更新会在新版确认启动后自动清理本次旧应用和安装包。已有的灰色搜索记录由 macOS 刷新。",
+  "changes": [],
   "review": {
     "status": "completed-with-gaps",
-    "reviewer": "Codex（本机自动化桌面核对）",
-    "checkedAt": "2026-12-07T19:50:06+08:00",
-    "source": "d4b270af65b5b105987241e84dff1a414cc27c90",
-    "environment": "macOS Apple Silicon，使用独立工作树构建和系统临时目录中的隔离资料；更新进度使用模拟状态事件，文档使用示例图片。",
+    "reviewer": "Codex（本机验证）",
+    "checkedAt": "2026-12-09T09:02:54+08:00",
+    "source": "8fc291f81cce383460500f2eebfe6284bd5df037",
+    "environment": "macOS Apple Silicon，使用隔离应用和资料目录验证更新助手。下载边界使用本地 HTTP 夹具和实际构建的 macOS ZIP。",
     "checks": [
       {
         "guideId": "application-update",
         "stepIds": ["download"],
         "result": "passed",
-        "evidence": "在 Electron 中注入 50%、97% 和未知总大小的下载状态，核对圆环、仅显示百分比的悬停提示、宽窄侧栏、深浅主题、Esc 与焦点返回、减少动态效果；生产构建通过。此项未执行真实下载。"
-      },
-      {
-        "guideId": "editor-images",
-        "stepIds": ["verify"],
-        "result": "passed",
-        "evidence": "带图技术文档的桌面回归在保存并重新打开后确认正文图片实际加载且 Markdown 源码保留；完整单元测试 302 项通过、3 项跳过。"
+        "evidence": "验证新下载包的解压副本放在 Spotlight 跳过的目录。原生 Electron 续传、SHA-256 和应用签名验证通过。"
       },
       {
         "guideId": "application-update",
-        "stepIds": ["check", "retry", "restart-choice", "prepare", "verify"],
-        "result": "not-verified",
-        "evidence": "本次只修改下载中的进度入口；其余步骤未进行完整的真实 GitHub 下载、备份、替换及新版健康验收。既有界面回归通过不等同于这些步骤的端到端验收。"
-      },
-      {
-        "guideId": "editor-images",
-        "stepIds": ["choose", "paste", "drop", "wait", "preview"],
-        "result": "not-verified",
-        "evidence": "本次针对带图文档重新打开后的显示回归；图片文件选择、粘贴、拖入、导入中提示和原图预览未逐项完整重验。"
+        "stepIds": ["verify"],
+        "result": "passed",
+        "evidence": "在隔离测试应用中核对启动后的清理。成功时移除本次旧应用、ZIP 和解压目录，替换失败或路径存在符号链接时保留恢复材料。303 项单元测试通过，3 项跳过。"
       }
     ],
     "knownGaps": [
-      "目标版本尚未公开，本机进度环仅验证模拟下载状态；真实 GitHub 下载与原位安装须在发布后使用隔离旧安装版验收。",
-      "本机未对本次新版本安装包执行系统授权和健康启动验收；GitHub Actions 的安装版检查与发布后的真实更新验收需分别记录。"
+      "正式 Release 的真实 GitHub 下载及校验需在发布后验证。旧安装版发起升级时由其内置的旧助手负责安装。",
+      "单路径注销无法移除所有已有灰色图标。Spotlight 对失效记录的显示时机由 macOS 决定。"
     ]
   }
 }
