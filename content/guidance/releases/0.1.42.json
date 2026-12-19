@@ -1,0 +1,86 @@
+{
+  "schemaVersion": 1,
+  "kind": "release",
+  "operationChange": "changed",
+  "summary": "工具广场上线。可以从 Git 仓库安装工具，也能离线导入、分享和串联使用。首次打开新版会升级资料库，如需回退，请在升级前导出完整备份。",
+  "changes": [
+    {
+      "id": "marketplace-install",
+      "summary": "在“工具 → 工具广场”点击“刷新”，即可安装编解码与 JWT 解析、正则调试器。也可以在“管理源”中添加团队仓库。安装前请核对来源、版本和权限。",
+      "guideIds": [
+        "tool-marketplace"
+      ]
+    },
+    {
+      "id": "offline-tools",
+      "summary": "在“我的工具”中导入单包或合集，或从卡片菜单导出工具包。批量导出可一次分享多个工具。外部工具安装后离线运行，卸载会同时移除偏好和首页收藏。",
+      "guideIds": [
+        "tool-marketplace"
+      ]
+    },
+    {
+      "id": "tool-actions",
+      "summary": "可以把 JWT 的 Payload 直接交给数据格式助手，也能将正则匹配结果交给批量文本处理。工具申请创建任务或文档时，工作台会先展示调用方和准备写入的内容，请核对后再确认。",
+      "guideIds": [
+        "tool-marketplace"
+      ]
+    },
+    {
+      "id": "portable-tool-backup",
+      "summary": "完整加密备份会保留已安装的工具、偏好、收藏、工具源和加密凭据。工具分享包只包含程序。新版资料库升级到第 14 版，旧版工作台无法直接打开升级后的资料。",
+      "guideIds": [
+        "full-backup"
+      ]
+    }
+  ],
+  "review": {
+    "status": "completed-with-gaps",
+    "reviewer": "Codex（隔离自动化核对）",
+    "checkedAt": "2026-12-20T00:21:40+08:00",
+    "source": "42ffa73fed504db51045e740457c42b90637a1d5",
+    "environment": "macOS Apple Silicon 无界面构建与测试，Docker 内的 Linux 虚拟桌面运行 Electron。线上官方源在临时空资料库中验证。",
+    "checks": [
+      {
+        "guideId": "tool-marketplace",
+        "stepIds": [
+          "browse",
+          "manage",
+          "install"
+        ],
+        "result": "passed",
+        "evidence": "通过工具源与安装模块匿名读取官方仓库的 master 分支，安装两份工具并逐字节核对安装包。隔离桌面覆盖源配置、索引缓存、安装和升级。"
+      },
+      {
+        "guideId": "tool-marketplace",
+        "stepIds": [
+          "actions",
+          "export",
+          "import",
+          "remove"
+        ],
+        "result": "passed",
+        "evidence": "隔离桌面验证工具互调、创建文档前的确认与取消、单包和合集导入导出、收藏与卸载清理。"
+      },
+      {
+        "guideId": "full-backup",
+        "stepIds": [
+          "start",
+          "choose-file",
+          "keep",
+          "verify-scope"
+        ],
+        "result": "passed",
+        "evidence": "在临时资料中验证独立备份密码、完整备份和恢复。新资料目录断网可用已安装工具，保留偏好、收藏和私有源配置。旧版资料与历史备份有迁移回归覆盖。"
+      }
+    ],
+    "knownGaps": [
+      "未逐项人工核对第三方私有 Git 托管服务、企业凭据助手和系统授权对话框。",
+      "本次发布目标为 macOS Apple Silicon。Windows 更新器的独立测试存在既有失败，未完成 Windows 安装验收。",
+      "从上一正式版经真实 GitHub 资产升级的结果须在发布后单独记录。"
+    ]
+  },
+  "version": "0.1.42",
+  "tag": "v0.1.42",
+  "sourceSha": "c1b1a074a5d52cdb021276f2e24169a5b4e315ea",
+  "publication": "pending"
+}
