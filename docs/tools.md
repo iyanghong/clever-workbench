@@ -195,6 +195,7 @@ npm run marketplace:check -- /path/to/your/catalog
 - 工具项复用清单中 ID、名称、描述、作者、版本、图标、标签、SDK 版本、最低工作台版本和权限。`actions` 每项仅含 `name`、`title`、`mode`、`effect`。另有 `package`、`sha256`、`size`（字节数）、`updatedAt`、`changelog`。示例见 [JWT 工具](../marketplace/tools/jwt-codec/manifest.json)和[正则调试器](../marketplace/tools/regex-tester/manifest.json)。
 - `package` 默认为相对于索引的规范路径。若使用独立存储，可在发布流程中改为不带账号密码的 HTTPS 直链，再运行检查。检查命令需要可直接访问的文件。包大小、SHA-256、清单和动作摘要须与索引一致。索引与缓存对使用者可见，不应含有访问令牌或带秘密的链接。
 - 默认源为 `https://github.com/iyanghong/clever-workbench`，分支 `master`，子目录 `marketplace`。部署时按实际仓库分支或标签填写。自建源可选仓库根或任意安全子目录。停用源不影响已安装的工具。
+- GitHub 未配置凭据、分支或标签不含斜杠时，先从 `raw.githubusercontent.com` 获取公开文件。连接失败、文件缺失或文件服务返回 5xx 时可回退到 GitHub Contents API。配置凭据或使用含斜杠的分支时直接访问 API，跨域重定向不携带授权。
 
 | 连接方式 | 行为 |
 | --- | --- |

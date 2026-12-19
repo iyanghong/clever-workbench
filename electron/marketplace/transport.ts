@@ -34,8 +34,14 @@ export function rawLocations(source: SourceSettings, file: string) {
   const ref = encodeURIComponent(source.branch),
     name = safePath([source.subdir, file].filter(Boolean).join('/'));
   const sub = encode(name);
-  if (base.origin === 'https://github.com' && /^\/[\w.-]+\/[\w.-]+$/.test(folder))
-    return [new URL('https://api.github.com/repos' + folder + '/contents/' + sub + '?ref=' + ref)];
+  if (base.origin === 'https://github.com' && /^\/[\w.-]+\/[\w.-]+$/.test(folder)) {
+    const api = new URL(
+      'https://api.github.com/repos' + folder + '/contents/' + sub + '?ref=' + ref,
+    );
+    // Public assets need no API quota. Keep ambiguous slash refs and credentials on the API.
+    if (source.authMode !== 'none' || source.branch.includes('/')) return [api];
+    return [new URL('https://raw.githubusercontent.com' + folder + '/' + ref + '/' + sub), api];
+  }
   const gitlab = new URL(
     '/api/v4/projects/' +
       encodeURIComponent(decodeURIComponent(folder.slice(1))) +
@@ -79,21 +85,31 @@ export async function directRead(
   const absolute = file.startsWith('https://');
   const locations = absolute ? [new URL(file)] : rawLocations(source, file);
   for (const location of locations) {
+    const publicFile =
+      location.origin === 'https://raw.githubusercontent.com' &&
+      locations.at(-1)?.origin === 'https://api.github.com';
     let next = location,
-      authorized = !absolute && !!token;
+      authorized = !absolute && source.authMode !== 'none' && !!token;
     for (let hop = 0; hop < 6; hop++) {
+      signal.throwIfAborted();
       const headers = new Headers();
       if (next.origin === 'https://api.github.com')
         headers.set('Accept', 'application/vnd.github.raw+json');
       if (authorized) headers.set('Authorization', 'Bearer ' + token);
-      const response = await request(next.href, {
-        method: 'GET',
-        credentials: 'omit',
-        cache: 'no-store',
-        redirect: 'manual',
-        headers,
-        signal,
-      });
+      let response: Response;
+      try {
+        response = await request(next.href, {
+          method: 'GET',
+          credentials: 'omit',
+          cache: 'no-store',
+          redirect: 'manual',
+          headers,
+          signal,
+        });
+      } catch (error) {
+        if (publicFile && !signal.aborted) break;
+        throw error;
+      }
       if ([301, 302, 303, 307, 308].includes(response.status)) {
         await response.body?.cancel();
         const dest = response.headers.get('location');
@@ -104,7 +120,10 @@ export async function directRead(
         next = url;
         continue;
       }
-      if (response.status === 404 && location !== locations.at(-1)) {
+      if (
+        (response.status === 404 && location !== locations.at(-1)) ||
+        (publicFile && response.status >= 500)
+      ) {
         await response.body?.cancel();
         break;
       }

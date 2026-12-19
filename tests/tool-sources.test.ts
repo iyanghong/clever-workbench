@@ -259,3 +259,57 @@ test.skipIf(process.platform === 'win32')(
     }
   },
 );
+
+test('公开 GitHub 源优先直读原文件，文件服务不可用时回退，带凭据的仓库只访问 API', async () => {
+  const { directRead } = await import('../electron/marketplace/transport');
+  const { sourceSettings } = await import('../electron/marketplace/sources');
+  const source = sourceSettings({
+    ...sourceDraft,
+    authMode: 'none',
+    repoUrl: 'https://github.com/team/tools.git',
+    branch: 'master',
+    subdir: 'marketplace',
+  });
+  const raw = 'https://raw.githubusercontent.com/team/tools/master/marketplace/registry.json';
+  const api =
+    'https://api.github.com/repos/team/tools/contents/marketplace/registry.json?ref=master';
+  const calls: [string, string | null][] = [];
+  let rawStatus = 200;
+  const request: typeof fetch = async (url, init) => {
+    const headers = new Headers(init?.headers);
+    calls.push([String(url), headers.get('authorization')]);
+    if (String(url) === raw) {
+      if (!rawStatus) throw Error('无法访问公开文件');
+      return new Response('raw', { status: rawStatus });
+    }
+    if (String(url) === api) expect(headers.get('accept')).toBe('application/vnd.github.raw+json');
+    return new Response('ok');
+  };
+  const read = (mode: 'none' | 'token' | 'git-credential', signal = AbortSignal.timeout(3000)) =>
+    directRead(
+      request,
+      { ...source, authMode: mode },
+      'registry.json',
+      50,
+      mode === 'none' ? undefined : 'example-only',
+      signal,
+    );
+  await read('none');
+  expect(calls.splice(0)).toEqual([[raw, null]]);
+  for (rawStatus of [0, 404, 502]) {
+    await read('none');
+    expect(calls.splice(0)).toEqual([
+      [raw, null],
+      [api, null],
+    ]);
+  }
+  rawStatus = 403;
+  await expect(read('none')).rejects.toThrow('403');
+  expect(calls.splice(0)).toEqual([[raw, null]]);
+  for (const mode of ['token', 'git-credential'] as const) {
+    await read(mode);
+    expect(calls.splice(0)).toEqual([[api, 'Bearer example-only']]);
+  }
+  await expect(read('none', AbortSignal.abort())).rejects.toThrow();
+  expect(calls).toEqual([]);
+});
