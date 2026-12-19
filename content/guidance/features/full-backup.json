@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "kind": "feature",
   "id": "full-backup",
-  "revision": 2,
+  "revision": 3,
   "title": "导出完整加密备份",
   "platforms": ["darwin", "win32"],
   "placements": ["settings-backup"],
@@ -38,7 +38,7 @@
       "id": "verify-scope",
       "title": "理解备份范围",
       "action": "恢复前可在目标电脑选择该文件并输入密码预检，核对任务、文档、图片等摘要，暂不确认替换。",
-      "expectedResult": "备份包括项目历史、台账、账号秘密、任务、文档、草稿、回收站、必要偏好和引用图片；秘密处于锁定状态时也可生成备份。"
+      "expectedResult": "备份包括项目历史、台账、账号秘密、任务、文档、草稿、回收站、必要偏好和引用图片，也包含已安装的外部工具包、偏好、收藏、工具源及加密凭据。秘密处于锁定状态时也可生成备份。"
     }
   ],
   "completion": "设置页提示完整备份已保存，目标位置有 .cwb 文件且对应密码已妥善保存；该文件可走“从备份恢复”入口预检。",

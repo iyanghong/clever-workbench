@@ -55,6 +55,8 @@ const ToolsPage = lazy(() =>
 );
 
 export type Route = {
+  toolLaunch?: import('../marketplace-types').ActionInput;
+  launchTicket?: string;
   section?: string;
   system?: string;
   module: string;

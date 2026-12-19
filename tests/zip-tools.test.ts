@@ -10,10 +10,27 @@ import { createReadStream } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { runToolWorker } from '../electron/tools/runner';
 import { encryptPath, decryptPath, decodePart } from '../tools/zip-text/main/zip-archive';
-import { storePart, collectionStatus } from '../tools/zip-text/main/clipboard-parts';
+import {
+  clipboardReader,
+  storePart,
+  collectionStatus,
+} from '../tools/zip-text/main/clipboard-parts';
 import { gitBranches, gitCommits, gitPreview, dateBounds } from '../tools/zip-text/main/git-files';
 import { Controller as ZipTextTool } from '../tools/zip-text/main/controller';
 import { Store } from '../electron/store';
+
+test('分片读取器按系统选择命令，虚拟桌面只读取自己的 X11 剪贴板', () => {
+  expect(clipboardReader('linux', ':99')).toEqual([
+    '/usr/bin/xclip',
+    ['-selection', 'clipboard', '-out'],
+  ]);
+  expect(() => clipboardReader('linux', '')).toThrow('剪贴板');
+  expect(clipboardReader('darwin', ':99')).toEqual(['/usr/bin/pbpaste', []]);
+  const [program, args] = clipboardReader('win32');
+  expect(program).toBe('powershell.exe');
+  expect(args.slice(0, -1)).toEqual(['-NoProfile', '-NonInteractive', '-STA', '-EncodedCommand']);
+  expect(Buffer.from(args.at(-1)!, 'base64').toString('utf16le')).toContain('GetClipboardData(13)');
+});
 
 const roots: string[] = [];
 const stores: Store[] = [];

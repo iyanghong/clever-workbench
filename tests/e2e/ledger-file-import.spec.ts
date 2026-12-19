@@ -23,9 +23,9 @@ test.describe('真实 Ollama 文件导入', () => {
     const env: Record<string, string> = {
       ...process.env,
       CLEVER_WORKBENCH_DATA_DIR: directory,
-      CWB_TEST_MOCK_KEYCHAIN: '1',
       PATH: [runtimeDirectory, process.env.PATH].filter(Boolean).join(path.delimiter),
     };
+    if (process.platform === 'darwin') env.CWB_TEST_MOCK_KEYCHAIN = '1';
     delete env.ELECTRON_RUN_AS_NODE;
     app = await electron.launch({ args: ['.'], env });
     page = await app.firstWindow();

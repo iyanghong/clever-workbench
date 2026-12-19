@@ -99,3 +99,45 @@ await build({
   target: 'node24',
   external: ['electron'],
 });
+
+await build({
+  entryPoints: ['electron/marketplace/browser/tool-sdk.ts'],
+  outfile: 'dist-electron/tool-sdk.js',
+  bundle: true,
+  platform: 'browser',
+  format: 'iife',
+  target: 'es2022',
+});
+
+const { buildToolPackages } = await import('./build-tool-packages.mjs');
+await buildToolPackages(tools);
+
+await build({
+  entryPoints: ['electron/marketplace/builtin-worker.ts'],
+  outfile: 'dist-electron/builtin-actions.cjs',
+  bundle: true,
+  platform: 'node',
+  format: 'cjs',
+  target: 'node24',
+});
+
+await copyFile('electron/marketplace/browser/runner.html', 'dist-electron/tool-runner.html');
+await build({
+  entryPoints: ['electron/marketplace/browser/runner-preload.ts'],
+  outfile: 'dist-electron/runner-preload.cjs',
+  bundle: true,
+  platform: 'node',
+  format: 'cjs',
+  target: 'node24',
+  external: ['electron'],
+});
+
+await build({
+  entryPoints: ['electron/marketplace/markdown-worker.ts'],
+  outfile: 'dist-electron/action-markdown.cjs',
+  bundle: true,
+  minify: true,
+  platform: 'node',
+  format: 'cjs',
+  target: 'node24',
+});

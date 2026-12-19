@@ -2,11 +2,16 @@ import { Button, Input, Card } from 'antd';
 import { useState } from 'react';
 import { PageHeading } from '../../../src/shared/WorkspaceUI';
 import { describeCron, formatDateInput, nextCronRuns } from '../logic';
+import type { ToolPageProps } from '../../../src/tool-types';
+import type { Launch } from '../actions';
 
-export default function TimeCronPage() {
-  const [dateInput, setDateInput] = useState(() => String(Math.floor(Date.now() / 1000))),
+export default function TimeCronPage({ launch }: ToolPageProps) {
+  const initial: Partial<Launch> = launch ?? {};
+  const [dateInput, setDateInput] = useState(
+      () => initial.input ?? String(Math.floor(Date.now() / 1000)),
+    ),
     [dateResult, setDateResult] = useState<ReturnType<typeof formatDateInput> | null>(null),
-    [cron, setCron] = useState('*/15 * * * *'),
+    [cron, setCron] = useState(initial.cron ?? '*/15 * * * *'),
     [cronDescription, setCronDescription] = useState(''),
     [runs, setRuns] = useState<Date[]>([]),
     [error, setError] = useState('');

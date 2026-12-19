@@ -1,0 +1,113 @@
+{
+  "schemaVersion": 1,
+  "sdkVersion": 1,
+  "id": "regex-tester",
+  "name": "正则调试器",
+  "version": "1.0.0",
+  "author": "Clever Workbench",
+  "description": "实时高亮匹配、查看捕获组和替换预览，附常用运维表达式。",
+  "icon": "MagnifyingGlassIcon",
+  "tags": ["正则", "文本", "日志"],
+  "minAppVersion": "0.1.38",
+  "entry": "dist/index.html",
+  "actionsEntry": "dist/actions.js",
+  "permissions": ["clipboard", "storage", "tool:text-transform:open", "tool:table-data:open"],
+  "actions": [
+    {
+      "name": "match",
+      "title": "查找匹配",
+      "description": "返回匹配内容、位置和捕获组。",
+      "mode": "headless",
+      "effect": "read",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "pattern": {
+            "type": "string",
+            "maxLength": 2048
+          },
+          "text": {
+            "type": "string",
+            "maxLength": 250000
+          },
+          "flags": {
+            "type": "string",
+            "maxLength": 5
+          }
+        },
+        "required": ["pattern", "text"],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "array",
+        "items": {
+          "type": "object"
+        }
+      }
+    },
+    {
+      "name": "replace",
+      "title": "预览替换",
+      "description": "使用 JavaScript 正则语法预览替换结果。",
+      "mode": "headless",
+      "effect": "read",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "pattern": {
+            "type": "string",
+            "maxLength": 2048
+          },
+          "text": {
+            "type": "string",
+            "maxLength": 250000
+          },
+          "flags": {
+            "type": "string",
+            "maxLength": 5
+          },
+          "replacement": {
+            "type": "string"
+          }
+        },
+        "required": ["pattern", "text", "replacement"],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "string"
+      }
+    },
+    {
+      "name": "open",
+      "title": "打开正则调试器",
+      "description": "带入表达式、标志位和文本。",
+      "mode": "ui",
+      "effect": "read",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "pattern": {
+            "type": "string",
+            "maxLength": 2048
+          },
+          "text": {
+            "type": "string",
+            "maxLength": 250000
+          },
+          "flags": {
+            "type": "string",
+            "maxLength": 5
+          },
+          "replacement": {
+            "type": "string"
+          }
+        },
+        "required": [],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object"
+      }
+    }
+  ]
+}

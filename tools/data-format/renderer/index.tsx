@@ -4,6 +4,8 @@ import { useState } from 'react';
 import { CopyValue } from '../../../src/shared/CopyValue';
 import { PageHeading } from '../../../src/shared/WorkspaceUI';
 import { processJson, type JsonOperation } from '../logic';
+import type { ToolPageProps } from '../../../src/tool-types';
+import type { Launch } from '../actions';
 
 const labels: Record<JsonOperation, string> = {
   format: '格式化',
@@ -14,12 +16,13 @@ const labels: Record<JsonOperation, string> = {
   unescape: '取消字符串转义',
 };
 
-export default function DataFormatPage() {
-  const [input, setInput] = useState(''),
+export default function DataFormatPage({ launch }: ToolPageProps) {
+  const initial: Partial<Launch> = launch ?? {};
+  const [input, setInput] = useState(initial.input ?? ''),
     [output, setOutput] = useState(''),
-    [operation, setOperation] = useState<JsonOperation>('format'),
-    [path, setPath] = useState('$'),
-    [indent, setIndent] = useState(2),
+    [operation, setOperation] = useState<JsonOperation>(initial.operation ?? 'format'),
+    [path, setPath] = useState(initial.path ?? '$'),
+    [indent, setIndent] = useState(initial.indent ?? 2),
     [error, setError] = useState('');
   const process = () => {
     try {

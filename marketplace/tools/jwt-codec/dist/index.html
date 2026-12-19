@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <link rel="stylesheet" href="../shared/tool.css" />
+    <title>编解码与 JWT 解析</title>
+  </head>
+  <body>
+    <header>
+      <h1>编解码与 JWT 解析</h1>
+      <p>所有内容在本机处理。JWT 仅解码头部和载荷，不验证签名。</p>
+    </header>
+    <div class="tools">
+      <select id="mode" aria-label="处理方式">
+        <option value="jwt">JWT 解析</option>
+        <option value="base64">Base64</option>
+        <option value="base64url">Base64URL</option>
+        <option value="url">URL 参数</option>
+        <option value="unicode">Unicode 转义</option>
+      </select>
+      <button class="primary" id="run">解析 JWT</button><button id="decode" hidden>解码</button>
+      <button id="clear">清空</button>
+    </div>
+    <div class="grid">
+      <section class="card">
+        <div class="row">
+          <h2>待处理文本</h2>
+          <button id="paste">粘贴</button>
+        </div>
+        <textarea
+          id="input"
+          aria-label="待处理文本"
+          spellcheck="false"
+          rows="13"
+          placeholder="粘贴 JWT，例如 header.payload.signature"
+        ></textarea>
+      </section>
+      <section class="card">
+        <div class="row">
+          <h2>输出结果</h2>
+          <button id="copy" disabled>复制结果</button>
+        </div>
+        <textarea
+          id="result"
+          aria-label="输出结果"
+          rows="13"
+          spellcheck="false"
+          readonly
+          placeholder="处理后在这里显示结果"
+        ></textarea>
+      </section>
+    </div>
+    <p role="status" id="state"></p>
+    <section id="handoff" hidden>
+      <div class="tools">
+        <button id="format">在数据格式助手中打开 Payload</button>
+        <button id="compare" aria-expanded="false" aria-controls="comparison">
+          在配置对比中对比两份 Payload
+        </button>
+        <button id="note">保存排查笔记到技术文档</button>
+      </div>
+      <div class="card" id="comparison" hidden>
+        <label for="other">第二份 JWT 或 Payload</label>
+        <textarea
+          id="other"
+          rows="4"
+          placeholder="粘贴第二份 JWT 或 JSON 对象"
+          spellcheck="false"
+        ></textarea>
+        <div class="row">
+          <small>只传递解码后的载荷。</small><button class="primary" id="diff">打开配置对比</button>
+        </div>
+      </div>
+      <small>笔记只包含时间声明和过期状态。保存前请在工作台确认内容。</small>
+    </section>
+    <script type="module" src="./ui.js"></script>
+  </body>
+</html>

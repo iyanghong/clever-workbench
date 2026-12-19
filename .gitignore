@@ -11,3 +11,7 @@ test-results/
 playwright-report/
 
 /public/editor-vendor/
+
+# The marketplace ships self-contained web examples as source files.
+!marketplace/tools/*/dist/
+!marketplace/tools/*/dist/**

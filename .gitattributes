@@ -1,0 +1,9 @@
+# The Linux test entry and reproducible tool sources need LF on every checkout.
+scripts/e2e/virtual.sh text eol=lf
+marketplace/**/*.json text eol=lf
+marketplace/**/*.html text eol=lf
+marketplace/**/*.js text eol=lf
+marketplace/**/*.css text eol=lf
+*.cwbtool binary
+*.cwbtools binary
+tests/fixtures/marketplace/*.cwb binary

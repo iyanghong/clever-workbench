@@ -33,10 +33,7 @@ async function fixture(id = 'sample-tool', guidance: string | null = 'sample-too
     path.join(directory, 'renderer', 'index.tsx'),
     'export default function ToolPage() { return null; }',
   );
-  await fs.writeFile(
-    path.join(directory, 'main', 'controller.ts'),
-    'export class Controller {}',
-  );
+  await fs.writeFile(path.join(directory, 'main', 'controller.ts'), 'export class Controller {}');
   await fs.writeFile(path.join(directory, 'main', 'worker.ts'), 'export {};');
   await fs.writeFile(
     path.join(directory, 'main', 'preferences.ts'),
@@ -87,4 +84,26 @@ test('缺少必需页面或指引冲突时明确拒绝登记', async () => {
     await fs.copyFile(source, target);
   }
   await expect(generateToolRegistries(second)).rejects.toThrow('guidance 重复');
+});
+
+test('自动发现可移植动作，拒绝只有声明没有处理函数的无头动作', async () => {
+  const root = await fixture();
+  const declaration = {
+    name: 'inspect',
+    title: '检查',
+    description: '检查',
+    mode: 'headless',
+    effect: 'read',
+    inputSchema: { type: 'object' },
+  };
+  const filename = path.join(root, 'tools/sample-tool/actions.ts');
+  const code = 'export const actions = ' + JSON.stringify([declaration]) + '; export default ';
+  await fs.writeFile(filename, code + '{ inspect(){} };');
+  await generateToolRegistries(root);
+  expect(
+    await fs.readFile(path.join(root, 'electron/tools/actions.generated.ts'), 'utf8'),
+  ).toContain('sample-tool/actions.ts');
+  const broken = await fixture('broken-tool');
+  await fs.writeFile(path.join(broken, 'tools/broken-tool/actions.ts'), code + '{};');
+  await expect(generateToolRegistries(broken)).rejects.toThrow('处理函数');
 });

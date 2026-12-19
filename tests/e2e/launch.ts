@@ -1,4 +1,5 @@
 import { _electron } from '@playwright/test';
+import { assertTestEnvironment } from '../../scripts/e2e/environment';
 import { realpathSync, statSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -32,6 +33,7 @@ export const electron = {
           '模拟钥匙串测试必须使用 macOS、显式 CWB_TEST_MOCK_KEYCHAIN=1 和系统临时目录内已经创建的独立资料目录。',
         );
     }
+    assertTestEnvironment(process.env, process.platform);
     const args = executablePath ? [] : [...(options.args ?? [])];
     if (mockKeychain && !args.includes('--use-mock-keychain')) args.unshift('--use-mock-keychain');
     if (executablePath) delete env.VITE_DEV_SERVER_URL;

@@ -31,8 +31,11 @@ import { Documents, initializeDocuments } from './documents';
 import { Ledger, initializeLedger } from './ledger';
 import { migrateSystemLedger } from './ledger-migration';
 
-export const schemaVersion = 13;
+import { migrateTools, toolTables } from './marketplace/migration';
+
+export const schemaVersion = 14;
 export const schemaTables = [
+  ...toolTables,
   'projects',
   'tasks',
   'preferences',
@@ -201,6 +204,7 @@ export class Store {
     migrateWorkbench(db);
     migrateTaskPlanning(db);
     migrateLedgerDetails(db);
+    migrateTools(db);
     db.exec(`PRAGMA user_version=${schemaVersion}`);
     this.ledger = new Ledger(db);
     this.documents = new Documents(db, this.ledger, (value) => this.validateDraft(value));
@@ -234,12 +238,18 @@ export class Store {
       lastBackupError: this.get('lastBackupError', null),
     };
   }
+  private hasTool(id: string) {
+    return (
+      toolCatalog.some((tool) => tool.id === id) ||
+      !!this.db.prepare('SELECT 1 FROM installed_tools WHERE id=?').get(text(id, 64))
+    );
+  }
   favorites() {
     const favorites = this.get<unknown>('favorites', []);
     validateFavorites(favorites);
     return favorites.filter((item) =>
       item.kind === 'tool'
-        ? toolCatalog.some((tool) => tool.id === item.id)
+        ? this.hasTool(item.id)
         : this.db
             .prepare(
               `SELECT 1 FROM ${item.kind === 'system' ? 'systems' : item.kind === 'access' ? 'access_entries' : 'accounts'} WHERE id=?`,
@@ -255,6 +265,18 @@ export class Store {
       ...this.ledger.snapshot(),
       ...new WorkspaceLedger(this.db).snapshot(),
       favorites: this.favorites(),
+      installedTools: this.db
+        .prepare(
+          'SELECT id,name,version,icon,iconData FROM installed_tools ORDER BY installedAt,id',
+        )
+        .all()
+        .map((row) => ({
+          id: String(row.id),
+          name: String(row.name),
+          version: String(row.version),
+          icon: row.icon ? String(row.icon) : undefined,
+          iconData: row.iconData ? String(row.iconData) : undefined,
+        })),
       documents: this.documents.snapshot(),
       tasks: this.db
         .prepare(
@@ -382,8 +404,7 @@ export class Store {
           if (!['system', 'account', 'access', 'tool'].includes(command.kind))
             throw new Error('常用对象类型无效。');
           if (command.kind === 'tool') {
-            if (!toolCatalog.some((tool) => tool.id === command.id))
-              throw new Error('工具不存在。');
+            if (!this.hasTool(command.id)) throw new Error('工具不存在。');
           } else if (command.kind === 'system') this.ledger.system(command.id);
           else if (command.kind === 'access') this.ledger.accessEntries.get(command.id);
           else this.ledger.account(command.id);

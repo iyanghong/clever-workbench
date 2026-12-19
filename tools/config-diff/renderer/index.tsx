@@ -3,12 +3,15 @@ import { Button, Checkbox, Input, Select, Card, Table } from 'antd';
 import { useState } from 'react';
 import { PageHeading } from '../../../src/shared/WorkspaceUI';
 import { compareConfigurations, type DiffMode, type DiffResult } from '../logic';
+import type { ToolPageProps } from '../../../src/tool-types';
+import type { Launch } from '../actions';
 
-export default function ConfigDiffPage() {
-  const [left, setLeft] = useState(''),
-    [right, setRight] = useState(''),
-    [mode, setMode] = useState<DiffMode>('text'),
-    [ignoreWhitespace, setIgnoreWhitespace] = useState(false),
+export default function ConfigDiffPage({ launch }: ToolPageProps) {
+  const initial: Partial<Launch> = launch ?? {};
+  const [left, setLeft] = useState(initial.left ?? ''),
+    [right, setRight] = useState(initial.right ?? ''),
+    [mode, setMode] = useState<DiffMode>(initial.mode ?? 'text'),
+    [ignoreWhitespace, setIgnoreWhitespace] = useState(initial.ignoreWhitespace ?? false),
     [showSame, setShowSame] = useState(false),
     [result, setResult] = useState<DiffResult | null>(null),
     [error, setError] = useState('');

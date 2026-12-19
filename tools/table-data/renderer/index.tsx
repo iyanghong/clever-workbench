@@ -4,13 +4,16 @@ import { useState } from 'react';
 import { CopyValue } from '../../../src/shared/CopyValue';
 import { PageHeading } from '../../../src/shared/WorkspaceUI';
 import { convertTable, type Delimiter, type TableDirection } from '../logic';
+import type { ToolPageProps } from '../../../src/tool-types';
+import type { Launch } from '../actions';
 
-export default function TableDataPage() {
-  const [input, setInput] = useState(''),
+export default function TableDataPage({ launch }: ToolPageProps) {
+  const initial: Partial<Launch> = launch ?? {};
+  const [input, setInput] = useState(initial.input ?? ''),
     [output, setOutput] = useState(''),
-    [direction, setDirection] = useState<TableDirection>('csv-json'),
-    [delimiter, setDelimiter] = useState<Delimiter | 'auto'>('auto'),
-    [hasHeader, setHasHeader] = useState(true),
+    [direction, setDirection] = useState<TableDirection>(initial.direction ?? 'csv-json'),
+    [delimiter, setDelimiter] = useState<Delimiter | 'auto'>(initial.delimiter ?? 'auto'),
+    [hasHeader, setHasHeader] = useState(initial.hasHeader ?? true),
     [stats, setStats] = useState(''),
     [error, setError] = useState('');
   const convert = () => {

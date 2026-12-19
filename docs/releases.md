@@ -69,7 +69,7 @@ CWB_UPDATE_ZIP="$PWD/release/Clever-Workbench-0.2.0-arm64.zip" npx vitest run te
 
 原生传输回归通过更新协调器的检查和下载接口，使用明确的本地 HTTP 302 fixture 与完整 ZIP，验证授权 API、无授权 CDN 和原生包校验；它不宣称真实 GitHub 网络已经通过。此项已纳入发布工作流。
 
-桌面用例可通过 `CWB_TEST_EXECUTABLE` 指定被测安装版。若开发机的临时签名包被 macOS 钥匙串访问提示阻塞，可显式设置 `CWB_TEST_MOCK_KEYCHAIN=1` 运行界面测试；封装只在 macOS 且 `CLEVER_WORKBENCH_DATA_DIR` 的真实路径是系统临时目录内已经创建的独立目录时传入 `--use-mock-keychain`，缺少隔离、使用临时根目录或符号链接越界均拒绝启动。默认不开启，也不修改生产应用或系统钥匙串设置。此模式属于外部操作系统适配夹具，不能作为真实钥匙串授权、生产秘密保护或安装打开授权的验收证据。该参数会改变相关子系统行为，依据 [Chromium 的 macOS 构建与测试说明](https://chromium.googlesource.com/chromium/src/+/refs/heads/main/docs/mac_build_instructions.md#avoiding-system-permissions-dialogs-after-each-build)。
+日常 `npm run test:e2e` 在隔离的 Linux 虚拟桌面运行。安装版验收会占用当前桌面，仅在专用 CI、测试机或用户明确允许的前台环境中，通过 `CWB_TEST_EXECUTABLE` 指定被测安装版并运行 `npm run test:e2e:desktop`。若开发机的临时签名包被 macOS 钥匙串访问提示阻塞，可显式设置 `CWB_TEST_MOCK_KEYCHAIN=1` 运行界面测试；封装只在 macOS 且 `CLEVER_WORKBENCH_DATA_DIR` 的真实路径是系统临时目录内已经创建的独立目录时传入 `--use-mock-keychain`，缺少隔离、使用临时根目录或符号链接越界均拒绝启动。默认不开启，也不修改生产应用或系统钥匙串设置。此模式属于外部操作系统适配夹具，不能作为真实钥匙串授权、生产秘密保护或安装打开授权的验收证据。该参数会改变相关子系统行为，依据 [Chromium 的 macOS 构建与测试说明](https://chromium.googlesource.com/chromium/src/+/refs/heads/main/docs/mac_build_instructions.md#avoiding-system-permissions-dialogs-after-each-build)。
 
 ## GitHub 发布
 
@@ -80,6 +80,8 @@ CWB_UPDATE_ZIP="$PWD/release/Clever-Workbench-0.2.0-arm64.zip" npx vitest run te
 目标版本在 Draft 阶段不会成为客户端固定仓库的正式 `latest`，因此不能在公开前宣称完成该目标版本的无替身 GitHub 网络升级验收。下载可靠性修复按 [ADR 0015](adr/0015-recover-release-downloads-with-verified-resume.md) 在公开前验证固定包、断流恢复和安全边界；按 [ADR 0016](adr/0016-verify-real-github-updates-after-publication.md) 在公开后立即用隔离旧安装版完成真实私有 GitHub 下载、备份、替换和健康或人工处理验收。发布说明分别标明两阶段结果。若公开后发现可复现的严重资料或安装风险，暂停问题版作为自动更新目标并公告，再使用新版本号修复；不改写已发布标签或资产。
 
 可先运行 `node scripts/verify-electron-update-github.mjs X.Y.Z`，其中版本必须是当前已发布的正式 latest；此命令从当前源码调用真实 Electron 网络和本机 Git 凭据，在独立临时目录完成私有资产下载、完整散列及原生包验证，不安装应用。它能预检新版下载器的真实网络路径，但不能冒充尚未公开目标版本的资产验收；新版本公开后再对其重跑。
+
+正式版公开后，在 GitHub Actions 的 Desktop package and runtime checks 中选择当前正式版 tag，填写旧正式版的 `upgrade_from`（如 `v0.1.41`）并手动运行。此模式只在独立的 macOS 测试机工作，先核对 latest、旧版 ZIP、清单摘要和签名，再用新版下载器和旧版应用临时副本分别验证真实下载及升级。实际替换结果以日志的 `observed`、`health` 和 `backupRestore` 为准，`manual` 表示仍需系统授权或人工处理。留空输入仍运行常规双平台安装回归。
 
 工作流用 GitHub Actions 自带的短期 token 和 job 级 `contents: write` 权限；客户端不含任何发布令牌。源码版本提交来自维护者的本地 Git 账号，Actions 只构建和发布，不创建机器人源码提交。不覆盖已经公开的 Release。修正失败后重跑只允许更新尚未公开的 Draft；已经公开的版本应通过新版本号修复。只有维护者明确准备公开时才推送版本 tag。
 

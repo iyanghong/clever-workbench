@@ -71,9 +71,9 @@ export class Documents {
       const value: DocumentEdit = {
         ...context,
         projectId,
-        title: '',
-        markdown: '',
-        content: emptyContent(),
+        title: command.initial?.title ?? '',
+        markdown: command.initial?.markdown ?? '',
+        content: command.initial?.content ?? emptyContent(),
       };
       this.validate(value);
       const id = randomUUID();
@@ -81,8 +81,8 @@ export class Documents {
         .prepare('INSERT INTO documents VALUES(?,?,?,?,?,?,?,?,?,?,?)')
         .run(
           id,
-          '',
-          '',
+          value.title.trim(),
+          value.markdown,
           JSON.stringify(value.content),
           projectId,
           context.systemId,

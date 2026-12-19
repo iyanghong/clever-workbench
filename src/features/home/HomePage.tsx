@@ -26,6 +26,7 @@ import { CopyValue } from '../../shared/CopyValue';
 import { SecretCopyButton } from '../vault/SecretCopyButton';
 import { Dialog } from '../../shared/Dialog';
 import { AccessActions } from '../ledger/AccessActions';
+import { ExternalIcon } from '../tools/ToolIcon';
 import { findTool, registeredTools } from '../tools/registry';
 import { sortTasks, taskUrgency } from '../../task-list';
 import { useTaskClock } from '../../shared/useTaskClock';
@@ -114,6 +115,14 @@ export function HomePage({ navigate, registerFlush, setContext }: ModuleProps) {
   function favoriteInfo(item: Favorite) {
     if (!snapshot) return null;
     if (item.kind === 'tool') {
+      const installed = snapshot.installedTools?.find((tool) => tool.id === item.id);
+      if (installed)
+        return {
+          title: installed.name,
+          context: '已安装工具 · v' + installed.version,
+          account: null,
+          access: null,
+        };
       const tool = findTool(item.id);
       return tool ? { title: tool.title, context: '本地工具', account: null, access: null } : null;
     }
@@ -168,6 +177,7 @@ export function HomePage({ navigate, registerFlush, setContext }: ModuleProps) {
         ...snapshot.systems.map((item) => ({ kind: 'system' as const, id: item.id })),
         ...snapshot.accounts.map((item) => ({ kind: 'account' as const, id: item.id })),
         ...snapshot.accessEntries.map((item) => ({ kind: 'access' as const, id: item.id })),
+        ...(snapshot.installedTools ?? []).map((item) => ({ kind: 'tool' as const, id: item.id })),
         ...registeredTools.map((item) => ({ kind: 'tool' as const, id: item.id })),
       ]
     : [];
@@ -382,6 +392,11 @@ export function HomePage({ navigate, registerFlush, setContext }: ModuleProps) {
                     >
                       {ToolIcon ? (
                         <ToolIcon size={22} weight="duotone" />
+                      ) : item.kind === 'tool' ? (
+                        <ExternalIcon
+                          size={22}
+                          tool={snapshot.installedTools?.find((tool) => tool.id === item.id) ?? {}}
+                        />
                       ) : item.kind === 'system' ? (
                         <StackIcon size={22} weight="duotone" />
                       ) : item.kind === 'access' ? (

@@ -1,0 +1,36 @@
+.action-confirm .action-chain,
+.action-confirm dd {
+  overflow-wrap: anywhere;
+}
+.action-confirm .action-chain {
+  padding: 9px 12px;
+  background: var(--bg);
+  border-radius: 8px;
+}
+.action-confirm dt {
+  color: var(--secondary);
+  font-size: 12px;
+}
+.action-confirm dd {
+  margin: 4px 0 14px;
+}
+.action-confirm pre {
+  max-height: 35vh;
+  overflow: auto;
+  white-space: pre-wrap;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.shared-dialog:is(.tool-dialog, .action-confirm) .modal-actions {
+  bottom: 0;
+  margin-bottom: 0;
+}
+.shared-dialog:is(.tool-dialog, .action-confirm) .ant-modal-container:has(.modal-actions) {
+  padding-bottom: 0;
+}
+.shared-dialog:is(.tool-dialog, .action-confirm)
+  .ant-modal-body
+  > :is(.ant-alert, [role='status']):last-child {
+  margin: 0 0 var(--space-4);
+}

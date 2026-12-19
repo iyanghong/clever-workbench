@@ -12,10 +12,12 @@ test.skipIf(process.platform !== 'darwin')(
     // If the guard regresses, the invalid executable prevents touching any real application/data.
     process.env.CWB_TEST_EXECUTABLE = path.join(root, 'must-not-launch');
     try {
-      await fs.symlink(process.cwd(), path.join(root, 'outside-link'));
+      // The checkout itself can live under os.tmpdir() during release verification.
+      const outside = path.dirname(await fs.realpath(os.tmpdir()));
+      await fs.symlink(outside, path.join(root, 'outside-link'));
       for (const dataDir of [
         '',
-        process.cwd(),
+        outside,
         os.tmpdir(),
         path.join(root, 'outside-link'),
         path.join(root, 'missing'),

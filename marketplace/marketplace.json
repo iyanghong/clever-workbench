@@ -1,0 +1,8 @@
+{
+  "name": "Clever Workbench 工具广场",
+  "description": "可独立安装、离线使用的工作台工具。",
+  "changelog": {
+    "jwt-codec": "支持 UTF-8 编解码、JWT 声明解析和过期时间提示，可打开 Payload、对比两份载荷或确认创建排查笔记。",
+    "regex-tester": "支持捕获组、高亮、替换预览和运维模板，可将匹配项送入批量文本处理或表格数据转换。"
+  }
+}

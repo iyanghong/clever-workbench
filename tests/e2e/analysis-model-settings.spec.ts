@@ -63,8 +63,8 @@ test('明确允许的文件可经兼容服务提取，已有台账、识别的�
   const env: Record<string, string> = {
     ...process.env,
     CLEVER_WORKBENCH_DATA_DIR: directory,
-    CWB_TEST_MOCK_KEYCHAIN: '1',
   };
+  if (process.platform === 'darwin') env.CWB_TEST_MOCK_KEYCHAIN = '1';
   delete env.ELECTRON_RUN_AS_NODE;
   const app = await electron.launch({ args: ['.'], env });
   try {

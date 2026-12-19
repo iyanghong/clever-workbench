@@ -68,6 +68,35 @@ const api: DesktopAPI = {
   guidanceVersions: () => call('guidance-versions'),
   guidanceState: () => call('guidance-state'),
   guidanceAcknowledge: (version) => call('guidance-acknowledge', version),
+  marketplace: {
+    state: () => call('marketplace-state'),
+    builtinManifest: (id) => call('marketplace-builtin-manifest', id),
+    saveSource: (draft) => call('marketplace-source-save', draft),
+    testSource: (draft) => call('marketplace-source-test', draft),
+    removeSource: (id) => call('marketplace-source-remove', id),
+    refreshSource: (id) => call('marketplace-source-refresh', id),
+    download: (source, id, hash) => call('marketplace-download', source, id, hash),
+    prepareImport: () => call('marketplace-import'),
+    install: (token, ids) => call('marketplace-install', token, ids),
+    discard: (token) => call('marketplace-discard', token),
+    export: (ids, bundle) => call('marketplace-export', ids, bundle),
+    uninstall: (id, hash) => call('marketplace-uninstall', id, hash),
+  },
+  actions: {
+    list: (filter) => call('action-list', filter),
+    invoke: (id, input) => call('action-invoke', id, input),
+    respond: (token, approved, error) => call('action-respond', token, approved, error),
+    onRequest(handler) {
+      const listener = (_event: unknown, value: Parameters<typeof handler>[0]) => handler(value);
+      ipcRenderer.on('action-request', listener);
+      return () => ipcRenderer.removeListener('action-request', listener);
+    },
+  },
+  toolSdk: {
+    open: (id, ticket) => call('sandbox-open', id, ticket),
+    call: (token, method, args) => call('sandbox-call', token, method, args),
+    close: (token) => call('sandbox-close', token),
+  },
   tools: {
     state: (id) => call('tool-state', id),
     command: (id, command) => call('tool-command', id, command),

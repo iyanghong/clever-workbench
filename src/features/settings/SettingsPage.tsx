@@ -590,7 +590,7 @@ export function SettingsPage({ setContext, route }: ModuleProps) {
                     </div>
 
                     <p className="backup-note">
-                      项目历史、台账、账号、任务、文档、草稿和引用图片整体加密。换机使用该备份的独立备份密码；旧备份继续使用生成时的密码。
+                      项目历史、台账、账号、任务、文档、草稿、图片、外部工具、偏好、工具源及其凭据均随备份加密。换机请使用备份生成时的独立备份密码。旧备份仍使用生成时的密码。
                     </p>
                   </Card>
                 ),
@@ -688,10 +688,13 @@ export function SettingsPage({ setContext, route }: ModuleProps) {
               {preview.accessEntries} 个访问入口
             </p>
             <p>
-              {preview.accounts} 个账号 · {preview.secrets} 项秘密
+              {preview.accounts} 个账号 · {preview.secrets} 项秘密 · {preview.installedTools}{' '}
+              个外部工具
             </p>
           </div>
-          <p>将替换当前资料、草稿与回收站。替换前会保留一份当前资料的加密副本。</p>
+          <p>
+            将替换当前资料、草稿、回收站、外部工具与工具源。替换前会保留一份当前资料的加密副本。
+          </p>
           {!vault.status.backupConfigured && (
             <p>当前尚未设置备份密码，恢复前副本使用本次导入文件的备份密码。</p>
           )}

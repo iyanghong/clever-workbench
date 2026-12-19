@@ -16,6 +16,11 @@ export type DocumentEdit = ObjectContext & {
   content: JSONContent;
 };
 export type DocumentCommand =
-  | { type: 'document.create'; context?: Partial<ObjectContext>; projectId?: string | null }
+  | {
+      type: 'document.create';
+      context?: Partial<ObjectContext>;
+      projectId?: string | null;
+      initial?: Pick<DocumentEdit, 'title' | 'markdown' | 'content'>;
+    }
   | ({ type: 'document.edit'; id: string } & DocumentEdit)
   | { type: 'document.delete' | 'document.restore' | 'document.purge'; id: string };

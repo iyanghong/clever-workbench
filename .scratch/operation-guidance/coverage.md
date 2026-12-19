@@ -107,3 +107,5 @@ Q15 要求首批覆盖全部现有功能。下面按 26 组用户流程组织，
 截至此表编写时，47 篇指引及三张本地图片可离线阅读。发布核对记录仍有人工签认警告；实际 GitHub Release、真实网络更新、生产系统钥匙串授权、Windows／Intel 安装均不在此本地验收结果内。安装版原生鼠标、最终异常内容链路和正式交付结论以[任务 11 实施记录](implementation-11.md)为准。
 
 台账也可从“技术台账 → 选择系统 → 文件导入”进入[本地模型导入指引](../../content/guidance/features/ledger-file-import.json)，查看模型准备、候选复核、环境映射和逐字段保存的操作。
+
+“工具 → 我的工具”可查阅[内置效率工具指引](../../content/guidance/features/local-productivity-tools.json)。“工具 → 工具广场”的[工具安装与分享指引](../../content/guidance/features/tool-marketplace.json)覆盖刷新、管理源、安装升级、动作确认、导入导出和卸载。迁移范围见[完整备份指引](../../content/guidance/features/full-backup.json)的 `verify-scope` 步骤。

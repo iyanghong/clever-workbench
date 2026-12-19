@@ -86,6 +86,10 @@ export type Snapshot = {
   operations: Operation[];
   accessEntries: AccessEntry[];
   favorites: Favorite[];
+  installedTools?: Pick<
+    import('./marketplace-types').InstalledTool,
+    'id' | 'name' | 'version' | 'icon' | 'iconData'
+  >[];
   documents: DocumentSummary[];
   resources: ResourceRecord[];
   accounts: AccountRecord[];
@@ -149,6 +153,7 @@ export type MutationResult = { snapshot: Snapshot; createdId?: string };
 export type Asset = { src: string; name: string };
 export type BackupSelection = { token: string; name: string };
 export type BackupInfo = {
+  installedTools: number;
   accessEntries: number;
   token: string;
   createdAt: string;
@@ -169,6 +174,9 @@ export interface DesktopAPI {
   guidanceState(): Promise<import('./guidance/types').GuidanceDeviceState>;
   guidanceAcknowledge(version: string): Promise<import('./guidance/types').GuidanceDeviceState>;
   tools: import('./tool-types').ToolsAPI;
+  marketplace: import('./marketplace-types').MarketplaceAPI;
+  actions: import('./marketplace-types').ActionAPI;
+  toolSdk: import('./marketplace-types').ToolSdkAPI;
   updateSnapshot(): Promise<import('./update-types').UpdateSnapshot>;
   updateHistory(): Promise<import('./update-types').UpdateHistoryEntry[]>;
   onUpdateHistory(handler: () => void): () => void;

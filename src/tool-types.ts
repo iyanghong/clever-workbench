@@ -6,7 +6,9 @@ export { toolCatalog };
 export type { ToolCommands, ToolStates };
 export type ToolId = (typeof toolCatalog)[number]['id'];
 export type ToolBackendId = Extract<keyof ToolStates, ToolId>;
-export type ToolPageProps = Pick<ModuleProps, 'registerFlush'>;
+export type ToolPageProps = Pick<ModuleProps, 'registerFlush'> & {
+  launch?: import('./marketplace-types').ActionInput;
+};
 export type ToolProgress = {
   phase: string;
   processed: number;

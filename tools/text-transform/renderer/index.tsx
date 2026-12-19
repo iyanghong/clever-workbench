@@ -4,6 +4,8 @@ import { useState } from 'react';
 import { CopyValue } from '../../../src/shared/CopyValue';
 import { PageHeading } from '../../../src/shared/WorkspaceUI';
 import { defaultTextOptions, transformText, type TextOperation, type TextOptions } from '../logic';
+import type { ToolPageProps } from '../../../src/tool-types';
+import type { Launch } from '../actions';
 
 const labels: Record<TextOperation, string> = {
   trim: '清理每行首尾空白',
@@ -18,11 +20,12 @@ const labels: Record<TextOperation, string> = {
   join: '用连接符合并所有行',
 };
 
-export default function TextTransformPage() {
-  const [input, setInput] = useState(''),
+export default function TextTransformPage({ launch }: ToolPageProps) {
+  const initial: Partial<Launch> = launch ?? {};
+  const [input, setInput] = useState(initial.input ?? ''),
     [output, setOutput] = useState(''),
-    [operation, setOperation] = useState<TextOperation>('trim'),
-    [options, setOptions] = useState<TextOptions>(defaultTextOptions),
+    [operation, setOperation] = useState<TextOperation>(initial.operation ?? 'trim'),
+    [options, setOptions] = useState<TextOptions>({ ...defaultTextOptions, ...initial.options }),
     [stats, setStats] = useState(''),
     [error, setError] = useState('');
   const update = <K extends keyof TextOptions>(key: K, value: TextOptions[K]) =>

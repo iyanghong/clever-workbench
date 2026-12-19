@@ -28,6 +28,8 @@ import { backupProtection } from './backup-crypto';
 import { SystemExports } from './system-export';
 import { ExportFiles, exportBasename } from './export-files';
 import { Tools } from './tools';
+import { ToolMarketplace } from './marketplace/manager';
+import { guardToolFrames, toolScheme } from './marketplace/sandbox';
 import { UpdateCoordinator } from './update';
 import { localGitHubCredential } from './update-credential';
 import { fetchUpdate } from './update-fetch';
@@ -42,6 +44,10 @@ import { validLocalModel } from '../src/ledger-import-types';
 import { LocalLedgerImports } from './ledger-import';
 
 protocol.registerSchemesAsPrivileged([
+  {
+    scheme: toolScheme,
+    privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true },
+  },
   { scheme: exportScheme, privileges: { standard: true, secure: true } },
   {
     scheme: 'workbench-asset',
@@ -56,6 +62,7 @@ let window: BrowserWindow | null = null,
   exportFiles: ExportFiles,
   systemExports: SystemExports,
   tools: Tools,
+  marketplace: ToolMarketplace,
   vault: Vault,
   secretClipboard: SecretClipboard,
   restoring = false,
@@ -289,6 +296,10 @@ function createWindow() {
     },
   });
   applyWindowMaterial();
+  guardToolFrames(window.webContents);
+  window.webContents.on('did-start-navigation', (details) => {
+    if (details.isMainFrame && !details.isSameDocument) marketplace.reset();
+  });
   window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   window.webContents.on('will-navigate', (event) => event.preventDefault());
   window.webContents.on('will-attach-webview', (event) => event.preventDefault());
@@ -296,7 +307,8 @@ function createWindow() {
     updateHealth?.windowReady();
     void updateHealth?.poll().catch(() => {});
   });
-  window.webContents.on('did-fail-load', () => {
+  window.webContents.on('did-fail-load', (_event, _code, _description, _url, isMainFrame) => {
+    if (!isMainFrame) return;
     void updateHealth?.fail('新版窗口加载失败，请查看日志与恢复材料。').catch(() => {});
   });
   if (!app.isPackaged && process.env.VITE_DEV_SERVER_URL)
@@ -310,7 +322,9 @@ function createWindow() {
     closePending = true;
     void (async () => {
       try {
-        if (tools.busy) throw new Error('工具任务尚未完成，请等待完成后再退出。');
+        await marketplace.cancelActions();
+        if (tools.busy || marketplace.busy)
+          throw new Error('工具任务尚未完成，请等待完成后再退出。');
         if (localImports?.busy)
           throw new Error('本地模型任务尚未完成，请等待或在“文件导入”中取消后再退出。');
         if (restoring || rotatingProtection)
@@ -324,7 +338,8 @@ function createWindow() {
           throw new Error('文件导入尚未确认，请在台账的“文件导入”中完成或放弃本次内容。');
         vault?.lock();
         await exportFiles.whenIdle();
-        if (tools.busy) throw new Error('工具任务尚未完成，请等待完成后再退出。');
+        if (tools.busy || marketplace.busy)
+          throw new Error('工具任务尚未完成，请等待完成后再退出。');
         localImports?.dispose();
         await tools.dispose();
         await guidanceDevice?.whenIdle();
@@ -344,6 +359,7 @@ function createWindow() {
     })();
   });
   window.on('closed', () => {
+    marketplace.reset();
     backupSelections.clear();
     for (const token of backups.prepared.keys()) void backups.discard(token).catch(() => {});
     window = null;
@@ -473,7 +489,7 @@ app
           throw Error('当前运行方式不支持自动安装更新。');
         if (restoring || rotatingProtection || closePending)
           throw Error('请等待资料保护或关闭操作完成后再更新。');
-        if (tools.busy) throw Error('工具任务尚未完成，请等待完成后再更新。');
+        if (tools.busy || marketplace.busy) throw Error('工具任务尚未完成，请等待完成后再更新。');
         if (localImports?.busy || localImports?.pending)
           throw Error('请先完成或取消本地文件导入，再安装更新。');
         if (!backupProtection(store.db))
@@ -589,6 +605,7 @@ app
       (status) => {
         if (!status.unlocked) void secretClipboard?.clearOwned();
         if (!status.unlocked) localImports?.onVaultLocked();
+        if (!status.unlocked) marketplace?.sources.cancelPrivate();
         window?.webContents.send('vault-status', status);
       },
       {
@@ -605,6 +622,22 @@ app
         : undefined,
     );
     secretClipboard = new SecretClipboard(vault, clipboard);
+    marketplace = new ToolMarketplace(
+      {
+        store,
+        vault,
+        flush: flushRenderer,
+        resources: __dirname,
+        window: () => window!,
+        clipboard: secretClipboard,
+        guard: (generation) => {
+          writable(generation);
+          if (closePending) throw Error('窗口正在关闭，请稍后重试。');
+        },
+        backupBusy: () => backups.busy,
+      },
+      secureHandler,
+    );
     exportFiles = new ExportFiles(store, renderExportDocument);
     systemExports = new SystemExports(store, vault, exportFiles);
     const modelSettings = new AnalysisModelSettings(
@@ -946,16 +979,19 @@ app
       await backups.discard(token);
     });
     secureHandler('restore-backup', async (token) => {
-      if (tools.busy) throw new Error('请先等待工具任务完成，再恢复工作台备份。');
+      if (tools.busy || marketplace.busy)
+        throw new Error('请先等待工具任务完成，再恢复工作台备份。');
       if (localImports?.busy || localImports?.pending)
         throw new Error('请先完成或取消本地文件导入，再恢复工作台备份。');
       text(token);
       await flushRenderer();
       writable();
-      if (tools.busy) throw new Error('请先等待工具任务完成，再恢复工作台备份。');
+      if (tools.busy || marketplace.busy)
+        throw new Error('请先等待工具任务完成，再恢复工作台备份。');
       restoring = true;
       try {
         const result = await backups.restore(token);
+        marketplace.reset();
         localImports?.clear();
         await tools.dispose();
         window?.webContents.send('data-restored', store.generation);
@@ -1094,6 +1130,7 @@ app.on('window-all-closed', () => {
   if (process.platform !== 'darwin') app.quit();
 });
 app.on('will-quit', () => {
+  marketplace?.reset();
   localImports?.dispose();
   updates?.stop();
   vault?.lock();

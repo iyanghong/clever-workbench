@@ -147,25 +147,23 @@ test('从旧台账分类阅读指引后前往对应分类，不选中过期对�
       await page.getByRole('menuitem', { name: '设置', exact: true }).click();
       await page.getByRole('tab', { name: '使用指引', exact: true }).click();
       await page.getByRole('button', { name: '查看全部使用指引', exact: true }).click();
+      const library = page.getByRole('dialog', { name: '使用指引', exact: true });
+      // The absence of a guide is meaningful only after the library itself has opened.
+      await expect(library).toBeVisible();
       const feature = await expectedFeatureGuide(app, id);
       if (!feature) {
         await expect(
-          page.getByRole('dialog', { name: '使用指引', exact: true }).getByRole('button', {
-            name: authoredTitles[id] ?? id,
-            exact: true,
-          }),
+          library.getByRole('button', { name: authoredTitles[id] ?? id, exact: true }),
         ).toHaveCount(0);
         test.info().annotations.push({
           type: 'guidance-content-warning',
           description: `${id} 正文不可用；该包跳过对应分类导航，已验证目录降级。`,
         });
         await page.keyboard.press('Escape');
+        await expect(library).toHaveCount(0);
         continue;
       }
-      await page
-        .getByRole('dialog', { name: '使用指引', exact: true })
-        .getByRole('button', { name: feature.title, exact: true })
-        .click();
+      await library.getByRole('button', { name: feature.title, exact: true }).click();
       const guide = page.getByRole('dialog', { name: feature.title, exact: true });
       await guide.getByRole('button', { name: '前往功能', exact: true }).click();
       await expect(guide).toHaveCount(0);

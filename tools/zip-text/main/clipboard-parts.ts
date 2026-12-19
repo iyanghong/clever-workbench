@@ -38,23 +38,27 @@ public static class WorkbenchClipboard {
 '@
 try { [WorkbenchClipboard]::Copy() } catch { [Console]::Error.WriteLine($_.Exception.Message); exit 1 }
 `;
+export function clipboardReader(platform: NodeJS.Platform, display?: string): [string, string[]] {
+  if (platform === 'darwin') return ['/usr/bin/pbpaste', []];
+  // Xvfb supplies a private X11 clipboard. Keep its potentially large parts out of IPC.
+  if (platform === 'linux' && display)
+    return ['/usr/bin/xclip', ['-selection', 'clipboard', '-out']];
+  if (platform !== 'win32') throw new Error('当前系统无法读取剪贴板分片。');
+  return [
+    'powershell.exe',
+    [
+      '-NoProfile',
+      '-NonInteractive',
+      '-STA',
+      '-EncodedCommand',
+      Buffer.from(windowsClipboard, 'utf16le').toString('base64'),
+    ],
+  ];
+}
+
 export async function* clipboardChunks(): AsyncGenerator<Buffer> {
-  if (!['darwin', 'win32'].includes(process.platform))
-    throw new Error('剪贴板分片目前支持 macOS 与 Windows。');
-  const child =
-    process.platform === 'darwin'
-      ? spawn('/usr/bin/pbpaste', [], { stdio: ['ignore', 'pipe', 'pipe'] })
-      : spawn(
-          'powershell.exe',
-          [
-            '-NoProfile',
-            '-NonInteractive',
-            '-STA',
-            '-EncodedCommand',
-            Buffer.from(windowsClipboard, 'utf16le').toString('base64'),
-          ],
-          { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] },
-        );
+  const [program, args] = clipboardReader(process.platform, process.env.DISPLAY);
+  const child = spawn(program, args, { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
   let detail = '';
   child.stderr.on('data', (chunk) => {
     detail = (detail + chunk.toString()).slice(0, 2000);

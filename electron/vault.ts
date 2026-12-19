@@ -84,6 +84,21 @@ export function initializeVault(db: DatabaseSync) {
     value TEXT NOT NULL, updatedAt INTEGER NOT NULL, PRIMARY KEY(accountId,kind)
   );`);
 }
+const sourceAad = (id: string) => 'tool-source:' + id;
+const tokenLimit = 8192;
+function sourceSecrets(db: DatabaseSync) {
+  // Older portable backups are authenticated before their schema migration.
+  if (
+    !db
+      .prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='tool_source_secrets'")
+      .get()
+  )
+    return [];
+  return db.prepare('SELECT sourceId,value,updatedAt FROM tool_source_secrets').all();
+}
+function hasSecrets(db: DatabaseSync) {
+  return !!db.prepare('SELECT 1 FROM secrets LIMIT 1').get() || !!sourceSecrets(db).length;
+}
 export function validateVault(db: DatabaseSync) {
   const row = db.prepare("SELECT value FROM preferences WHERE key='vaultConfig'").get();
   const system = db.prepare("SELECT value FROM preferences WHERE key='systemProtection'").get();
@@ -91,7 +106,18 @@ export function validateVault(db: DatabaseSync) {
   if (system) validateSystemProtection(JSON.parse(String(system.value)));
   if (row && system) throw new Error('凭据保护方式冲突。');
   const secrets = db.prepare('SELECT * FROM secrets').all();
-  if (secrets.length && !row && !system) throw new Error('秘密缺少保护材料。');
+  const sources = sourceSecrets(db);
+  for (const item of sources) {
+    if (
+      typeof item.sourceId !== 'string' ||
+      !Number.isSafeInteger(item.updatedAt) ||
+      typeof item.value !== 'string' ||
+      item.value.length > 16384
+    )
+      throw Error('工具源凭据格式无效。');
+    validateSealed(JSON.parse(item.value), tokenLimit);
+  }
+  if ((secrets.length || sources.length) && !row && !system) throw new Error('秘密缺少保护材料。');
   for (const item of secrets) {
     if (
       !['password', 'token', 'privateKey'].includes(String(item.kind)) ||
@@ -106,6 +132,18 @@ export function validateVault(db: DatabaseSync) {
 const secretAad = (accountId: string, kind: SecretKind) =>
   `clever-workbench/secret/1/${accountId}/${kind}`;
 function reencryptSecrets(db: DatabaseSync, sourceKey: Buffer, targetKey: Buffer) {
+  for (const row of sourceSecrets(db)) {
+    const aad = sourceAad(String(row.sourceId)),
+      bytes = unseal(JSON.parse(String(row.value)), sourceKey, aad, tokenLimit);
+    try {
+      db.prepare('UPDATE tool_source_secrets SET value=? WHERE sourceId=?').run(
+        JSON.stringify(seal(bytes, targetKey, aad)),
+        row.sourceId,
+      );
+    } finally {
+      bytes.fill(0);
+    }
+  }
   for (const row of db.prepare('SELECT accountId,kind,value FROM secrets').all()) {
     const aad = secretAad(String(row.accountId), row.kind as SecretKind);
     const plain = unseal(JSON.parse(String(row.value)), sourceKey, aad, 256_000);
@@ -144,6 +182,19 @@ export async function verifyVaultIntegrity(
         256_000,
       );
       bytes.fill(0);
+    }
+    for (const source of sourceSecrets(db)) {
+      const bytes = unseal(
+        JSON.parse(String(source.value)),
+        key,
+        sourceAad(String(source.sourceId)),
+        tokenLimit,
+      );
+      try {
+        if (!bytes.length || bytes.some((value) => value < 33 || value > 126)) throw Error();
+      } finally {
+        bytes.fill(0);
+      }
     }
     return Buffer.from(key);
   } catch {
@@ -258,7 +309,7 @@ export class Vault {
       return;
     }
     const current = this.store.get<SystemProtection | null>('systemProtection', null);
-    if (!current && this.store.db.prepare('SELECT 1 FROM secrets LIMIT 1').get())
+    if (!current && hasSecrets(this.store.db))
       throw new Error('秘密缺少保护材料，请从完整备份恢复。');
     let key: Buffer | undefined;
     try {
@@ -388,7 +439,7 @@ export class Vault {
     const previous = this.store.get('systemProtection', null)
       ? Buffer.from(this.requireKey())
       : null;
-    if (!previous && this.store.db.prepare('SELECT 1 FROM secrets LIMIT 1').get())
+    if (!previous && hasSecrets(this.store.db))
       throw new Error('秘密缺少保护材料，请从完整备份恢复。');
     try {
       await this.exclusive(async (assertCurrent) => {
@@ -620,6 +671,28 @@ export class Vault {
         nextKey?.fill(0);
       }
     });
+  }
+  sealToolSourceToken(id: string, token: string) {
+    if (!/^[!-~]{1,8192}$/.test(token)) throw Error('请输入有效的工具源 Token。');
+    const bytes = Buffer.from(token);
+    try {
+      return JSON.stringify(seal(bytes, this.requireKey(), sourceAad(id)));
+    } finally {
+      bytes.fill(0);
+    }
+  }
+  toolSourceToken(id: string) {
+    const key = this.requireKey();
+    const row = this.store.db
+      .prepare('SELECT value FROM tool_source_secrets WHERE sourceId=?')
+      .get(id);
+    if (!row) throw Error('请重新填写工具源 Token。');
+    const bytes = unseal(JSON.parse(String(row.value)), key, sourceAad(id), tokenLimit);
+    try {
+      return bytes.toString('utf8');
+    } finally {
+      bytes.fill(0);
+    }
   }
   private writeSecret(accountId: string, kind: SecretKind, value: unknown, key: Buffer) {
     this.account(accountId, kind);

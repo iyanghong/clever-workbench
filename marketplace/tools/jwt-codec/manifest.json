@@ -1,0 +1,116 @@
+{
+  "schemaVersion": 1,
+  "sdkVersion": 1,
+  "id": "jwt-codec",
+  "name": "编解码与 JWT 解析",
+  "version": "1.0.0",
+  "author": "Clever Workbench",
+  "description": "离线查看 JWT 声明和过期时间，转换 Base64、URL 与 Unicode 文本。",
+  "icon": "BracketsCurlyIcon",
+  "tags": ["编解码", "JWT", "文本"],
+  "minAppVersion": "0.1.38",
+  "entry": "dist/index.html",
+  "actionsEntry": "dist/actions.js",
+  "permissions": [
+    "clipboard",
+    "storage",
+    "tool:data-format:open",
+    "tool:config-diff:open",
+    "host:documents:write"
+  ],
+  "actions": [
+    {
+      "name": "decode-jwt",
+      "title": "解析 JWT",
+      "description": "仅解码 Header 与 Payload 并判断过期时间，不验证签名。",
+      "mode": "headless",
+      "effect": "read",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "token": {
+            "type": "string"
+          }
+        },
+        "required": ["token"],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object"
+      }
+    },
+    {
+      "name": "base64",
+      "title": "Base64 编解码",
+      "description": "转换 UTF-8 文本，可选择 URL 安全字符集。",
+      "mode": "headless",
+      "effect": "read",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "input": {
+            "type": "string"
+          },
+          "decode": {
+            "type": "boolean"
+          },
+          "urlSafe": {
+            "type": "boolean"
+          }
+        },
+        "required": ["input"],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "string"
+      }
+    },
+    {
+      "name": "url",
+      "title": "URL 编解码",
+      "description": "转换单段 URL 参数。",
+      "mode": "headless",
+      "effect": "read",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "input": {
+            "type": "string"
+          },
+          "decode": {
+            "type": "boolean"
+          }
+        },
+        "required": ["input"],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "string"
+      }
+    },
+    {
+      "name": "open",
+      "title": "打开编解码工具",
+      "description": "带入待处理文本和模式。",
+      "mode": "ui",
+      "effect": "read",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "input": {
+            "type": "string"
+          },
+          "mode": {
+            "type": "string",
+            "enum": ["jwt", "base64", "base64url", "url", "unicode"]
+          }
+        },
+        "required": [],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object"
+      }
+    }
+  ]
+}

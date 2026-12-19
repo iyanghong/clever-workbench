@@ -22,6 +22,8 @@
 
 “工具”内置 ZIP 文本归档，支持完整文件归档、按 Git 提交筛选文件归档、分片目录还原及剪贴板分片还原，与原独立工具双向互通。点击工具入口的星标可加入首页常用入口。处理期间可切换页面，完成前会阻止退出；归档密码不保存，已有输出目录不会覆盖。
 
+在“工具 → 我的工具”可导入和导出单个工具或合集。进入“工具广场”可管理 Git 源、手动刷新、查看权限并安装。外部工具离线运行。可直接导入仓库中的[两款示例工具](marketplace/README.md)，也可以参照[工具接入说明](docs/tools.md)创建包和动作。
+
 ## 开发与验证
 
 使用 Node.js 24.15 或更高版本，建议使用 Node.js 24 LTS。
@@ -41,7 +43,13 @@ npm run dist:mac -- --publish never
 npm run dist:win -- --publish never
 ```
 
-Mac 打包目标为 arm64，Windows 为 x64。打包输出在 `release/`；macOS 使用 ad-hoc 签名，没有 Developer ID 或公证。macOS 安装版从固定 GitHub 仓库检查正式 Release；开发模式禁用在线更新。对已安装应用运行桌面测试时，将 `CWB_TEST_EXECUTABLE` 指向其可执行文件，随后运行 `npm run test:e2e`；测试使用独立临时资料目录，保留原应用数据。维护者发布流程见[Release 说明](docs/releases.md)。
+**日常测试不占用本机桌面。** `npm test` 运行单元测试。`npm run test:e2e` 需要已启动的本地 Docker（Linux 容器）。首次构建会下载依赖，此后复用镜像缓存。测试在临时容器里构建应用，使用 Xvfb 虚拟桌面、独立剪贴板和临时钥匙串。运行阶段仅可访问容器内回环服务。运行结束后删除本次容器，测试结果保存在 `test-results/isolated-*/`。隔离环境不可用时直接报错，不会启动本机应用。
+
+- 只列出用例可运行 `npm run test:e2e -- --list`，无需 Docker。
+- 只测工具广场可运行 `npm run test:e2e -- tests/e2e/marketplace*.spec.ts`。
+- **前台实机测试会打开窗口并使用当前桌面。** 仅在专用测试机或用户明确允许时运行 `npm run test:e2e:desktop`。测试安装版时另设 `CWB_TEST_EXECUTABLE` 指向安装副本。临时资料目录只隔离资料，无法隔离系统输入和剪贴板。
+
+Mac 打包目标为 arm64，Windows 为 x64。打包输出在 `release/`。macOS 使用 ad-hoc 签名，没有 Developer ID 或公证。macOS 安装版从固定 GitHub 仓库检查正式 Release，开发模式禁用在线更新。维护者发布流程见[Release 说明](docs/releases.md)。
 
 维护者可在 macOS 双击根目录 `发布新版本.command`：预览远端主分支相对最新正式版的提交，确认后由 GitHub Actions 测试、打包并发布 macOS 新版本。支持 `./发布新版本.command --dry-run` 只读预览；本地未提交和未推送内容不纳入发布。
 

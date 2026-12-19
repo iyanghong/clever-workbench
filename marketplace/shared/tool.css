@@ -1,0 +1,246 @@
+:root {
+  font:
+    14px/1.55 -apple-system,
+    BlinkMacSystemFont,
+    'PingFang SC',
+    'Microsoft YaHei',
+    sans-serif;
+  color: var(--cwb-text, #202632);
+  background: var(--cwb-bg, #f6f7f9);
+  --border: 1px solid var(--cwb-line, #d8dde4);
+  --accent: var(--cwb-accent, #135fc8);
+}
+* {
+  box-sizing: border-box;
+}
+body {
+  max-width: 1460px;
+  margin: 0 auto;
+  padding: clamp(16px, 3.5vw, 42px);
+}
+h1,
+h2,
+p,
+pre {
+  margin: 0;
+}
+h1 {
+  font-size: 24px;
+  letter-spacing: -0.03em;
+  line-height: 1.4;
+}
+h2 {
+  font-size: 14px;
+  font-weight: 600;
+}
+header {
+  margin-bottom: 22px;
+}
+p,
+small,
+.muted {
+  color: var(--cwb-secondary, #555);
+  font-size: 13px;
+}
+header p {
+  margin: 6px 0 0;
+}
+label {
+  font-weight: 550;
+  font-size: 13px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+input,
+select,
+textarea,
+button {
+  font: inherit;
+  border: var(--border);
+  border-radius: 7px;
+  background: var(--cwb-panel, white);
+  color: inherit;
+  min-width: 0;
+}
+input,
+select,
+button {
+  padding: 6px 10px;
+  min-height: 34px;
+  font-size: 13px;
+}
+button {
+  cursor: pointer;
+  font-weight: 500;
+}
+button:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+button.primary {
+  background: var(--accent);
+  color: var(--cwb-panel, white);
+  border-color: transparent;
+  font-weight: 600;
+}
+button.primary:hover {
+  filter: brightness(1.1);
+}
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+[hidden] {
+  display: none !important;
+}
+.tools,
+.row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.tools {
+  margin: 16px 0;
+}
+.row {
+  justify-content: space-between;
+}
+.grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+}
+.card {
+  background: var(--cwb-panel, white);
+  padding: 16px;
+  border: var(--border);
+  border-radius: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+.card > .row {
+  min-height: 34px;
+}
+textarea,
+.result,
+code,
+input[type='text'],
+pre {
+  font:
+    13px/1.65 ui-monospace,
+    SFMono-Regular,
+    Consolas,
+    monospace;
+}
+textarea,
+.result,
+pre {
+  padding: 12px;
+  width: 100%;
+  resize: vertical;
+  min-height: 170px;
+  flex: 1;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.result,
+pre,
+textarea[readonly] {
+  background: var(--cwb-bg, #f5f6fa);
+  border-radius: 8px;
+}
+pre {
+  overflow: auto;
+  max-height: 340px;
+}
+#state {
+  margin: 12px 0;
+  min-height: 1.6em;
+  color: var(--cwb-secondary, #666);
+  overflow-wrap: anywhere;
+}
+#state.error {
+  color: var(--cwb-danger, #c33);
+}
+#flags label {
+  flex-direction: row;
+  align-items: center;
+  font:
+    14px ui-monospace,
+    monospace;
+}
+#flags input {
+  min-height: 0;
+  accent-color: var(--accent);
+}
+mark {
+  background: color-mix(in srgb, var(--accent) 22%, transparent);
+  color: inherit;
+  border-bottom: 2px solid var(--accent);
+}
+mark:nth-child(even) {
+  background: color-mix(in srgb, var(--cwb-success, #299760) 22%, transparent);
+  border-color: var(--cwb-success, #299760);
+}
+details {
+  margin: 16px 0;
+}
+summary {
+  cursor: pointer;
+  font-weight: 550;
+}
+details textarea {
+  margin-top: 8px;
+}
+table {
+  width: 100%;
+  border-collapse: collapse;
+  table-layout: fixed;
+  font-size: 13px;
+}
+td,
+th {
+  padding: 7px 10px;
+  text-align: left;
+  border-bottom: var(--border);
+  overflow-wrap: anywhere;
+}
+th:first-child {
+  width: 72px;
+}
+.grow {
+  flex: 1 1 230px;
+}
+#groups {
+  max-height: 260px;
+  overflow: auto;
+  margin: 10px 0;
+}
+:root[data-cwb-theme='dark'] {
+  --accent: #86bbff;
+}
+:root[data-cwb-contrast='true'] {
+  --border: 1px solid var(--cwb-text);
+  --accent: #00489f;
+}
+:root[data-cwb-theme='dark'][data-cwb-contrast='true'] {
+  --accent: #a6d2ff;
+}
+@media (max-width: 740px) {
+  .grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  textarea,
+  pre {
+    min-height: 132px;
+  }
+}

@@ -8,6 +8,7 @@ export type DiscoveredTool = {
   renderer: string;
   contract: string;
   controller: string | null;
+  actions: string | null;
   worker: string | null;
   preferences: string | null;
 };

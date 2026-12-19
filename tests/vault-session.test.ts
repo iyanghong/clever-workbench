@@ -290,3 +290,32 @@ test('整行复制采用受保护剪贴板，30 秒清理且复制期间锁定�
   await clearing;
   expect(text).toBe('');
 });
+
+test('工具不能借排队的复制或普通写入失败读取仍受保护的剪贴板', async () => {
+  const { accountId } = await setup();
+  let value = '',
+    fail = false;
+  clipboard = new SecretClipboard(vault!, {
+    readText: async () => value,
+    writeText: async (next) => {
+      if (fail) throw Error('写入失败');
+      value = next;
+    },
+    clear: () => {
+      value = '';
+    },
+  });
+  await clipboard.copy(accountId, 'password');
+  await expect(clipboard.readForTool()).rejects.toThrow('受保护');
+  const pending = clipboard.readForTool();
+  const writing = clipboard.copyText('可公开文本');
+  await expect(pending).rejects.toThrow('受保护');
+  await writing;
+  expect(await clipboard.readForTool()).toBe('可公开文本');
+  await clipboard.copy(accountId, 'token');
+  fail = true;
+  await expect(clipboard.copyText('新内容')).rejects.toThrow('写入失败');
+  await expect(clipboard.readForTool()).rejects.toThrow('受保护');
+  await clipboard.clearOwned();
+  expect(value).toBe('');
+});

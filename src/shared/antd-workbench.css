@@ -1127,6 +1127,10 @@ label > .ant-select {
 .workspace-config {
   --dialog-width: 720px;
 }
+/* A container breakpoint wraps the row. Animating flex-basis clips the name during resize. */
+.workspace-config .workspace-management-row > .ant-input {
+  transition-property: border-color, background-color, color, box-shadow;
+}
 .paste-ledger {
   --dialog-width: 1100px;
 }

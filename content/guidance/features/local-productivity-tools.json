@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "kind": "feature",
   "id": "local-productivity-tools",
-  "revision": 2,
+  "revision": 3,
   "title": "使用本地效率工具处理配置与数据",
   "platforms": ["darwin", "win32"],
   "placements": ["tools"],
@@ -14,12 +14,12 @@
     ],
     "notApplicableReason": ""
   },
-  "entry": { "label": "工具 → 选择对应工具卡片", "target": "tools" },
+  "entry": { "label": "工具 → 我的工具 → 选择对应工具卡片", "target": "tools" },
   "steps": [
     {
       "id": "open",
       "title": "打开所需工具",
-      "action": "进入“工具”，点击所需的工具卡片。也可以用 Tab 聚焦工具名称，再按回车打开。",
+      "action": "进入“工具 → 我的工具”，点击所需的工具卡片。也可以用 Tab 聚焦工具名称，再按回车打开。",
       "expectedResult": "进入对应操作页面；工具卡片星标可将其加入工作台首页常用入口。"
     },
     {

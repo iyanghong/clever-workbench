@@ -5,6 +5,7 @@ import { guidanceTarget } from './guidance/registry';
 import { requireSavedRecord } from './shared/new-record';
 import type { CreationContext } from './app/actions';
 import { QuickCreate } from './app/QuickCreate';
+import { ActionBridge } from './features/tools/ActionBridge';
 import { Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { SquaresFourIcon, XIcon } from '@phosphor-icons/react';
 import { GlobalSearch } from './features/search/GlobalSearch';
@@ -156,7 +157,6 @@ export function App() {
                   ledger: '技术台账',
                   tasks: '工作任务',
                   documents: '技术文档',
-                  tools: '内置工具',
                 } as Record<string, string>
               )[item.id] ?? item.title,
             'aria-label': item.accessibleName ?? item.title,
@@ -269,6 +269,7 @@ export function App() {
           </div>
         )}
       </Layout>
+      <ActionBridge key={dataVersion} navigate={navigateChecked} route={route} />
       {installing && (
         <div
           className="update-install-overlay"

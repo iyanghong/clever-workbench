@@ -1,5 +1,9 @@
 import { migrateLedgerDetails, validateDocumentRefs } from './ledger-details';
 import { WorkspaceLedger } from './ledger-workspace';
+import { migrateTools } from './marketplace/migration';
+import { packageEntry, toolRows, stageTools, verifyToolBackup } from './marketplace/backup-tools';
+import { packageLimit } from './marketplace/package';
+import type { InstalledTool } from '../src/marketplace-types';
 import { migrateWorkbench } from './workbench-migration';
 import { migrateTaskPlanning } from './task-migration';
 import { isVaultIdleMinutes } from '../src/vault-types';
@@ -46,6 +50,7 @@ type Manifest = {
   resources: number;
   accounts: number;
   secrets: number;
+  installedTools?: number;
   files: Record<string, { size: number; sha256: string }>;
 };
 async function hashFile(filename: string) {
@@ -61,10 +66,25 @@ async function hashFile(filename: string) {
   );
   return hash.digest('hex');
 }
+// Validation can migrate an older snapshot. Pin the resulting closed database,
+// including source bindings, until the user confirms the restore.
+async function stagedDatabaseHash(directory: string) {
+  const file = path.join(directory, 'database.sqlite');
+  if (
+    !(await fsp.lstat(directory)).isDirectory() ||
+    !(await fsp.lstat(file)).isFile() ||
+    ['-wal', '-shm', '-journal'].some((suffix) =>
+      fs.lstatSync(file + suffix, { throwIfNoEntry: false }),
+    )
+  )
+    throw new Error('待恢复数据库已发生变化，请重新校验备份。');
+  return hashFile(file);
+}
 function safeEntry(name: string) {
   return (
     name === 'manifest.json' ||
     name === 'database.sqlite' ||
+    packageEntry.test(name) ||
     (name.startsWith('assets/') && assetName.test(name.slice(7)))
   );
 }
@@ -86,6 +106,7 @@ export class Backups {
     {
       directory: string;
       manifest: Manifest;
+      databaseHash: string;
       protection: BackupConfig;
       key: Buffer;
       legacyRestore?: VaultConfig;
@@ -134,6 +155,7 @@ export class Backups {
       await backup(this.store.db, database);
       const snapshot = new DatabaseSync(database);
       let names: string[],
+        installed: InstalledTool[],
         tasks: number,
         projects: number,
         documents: number,
@@ -160,6 +182,7 @@ export class Backups {
         resources = Number(snapshot.prepare('SELECT count(*) n FROM resources').get()!.n);
         accounts = Number(snapshot.prepare('SELECT count(*) n FROM accounts').get()!.n);
         secrets = Number(snapshot.prepare('SELECT count(*) n FROM secrets').get()!.n);
+        installed = toolRows(snapshot);
         const contents = snapshot
           .prepare(
             'SELECT content,markdown FROM tasks UNION ALL SELECT content,markdown FROM documents',
@@ -178,6 +201,7 @@ export class Backups {
       const files: Manifest['files'] = {};
       const sources: { name: string; file: string }[] = [
         { name: 'database.sqlite', file: database },
+        ...(await stageTools(this.store.directory, staging, installed)),
         ...names.map((name) => ({
           name: `assets/${name}`,
           file: path.join(this.store.directory, 'assets', name),
@@ -207,6 +231,7 @@ export class Backups {
         resources,
         accounts,
         secrets,
+        installedTools: installed.length,
         files,
       };
       await fsp.mkdir(path.dirname(filename), { recursive: true });
@@ -245,14 +270,17 @@ export class Backups {
     try {
       for (const token of this.prepared.keys()) await this.discard(token);
       await fsp.mkdir(path.join(directory, 'assets'), { recursive: true });
+      await fsp.mkdir(path.join(directory, 'tool-packages'), { mode: 0o700 });
       const payload = path.join(directory, 'payload.zip');
       const protection = await decryptArchive(filename, payload, password);
       let manifest: Manifest | undefined;
       let total = 0;
       const received = new Set<string>();
       const archive = await new Promise<yauzl.ZipFile>((resolve, reject) =>
-        yauzl.open(payload, { lazyEntries: true, validateEntrySizes: true }, (err, zip) =>
-          err ? reject(err) : resolve(zip!),
+        yauzl.open(
+          payload,
+          { lazyEntries: true, validateEntrySizes: true, strictFileNames: true },
+          (err, zip) => (err ? reject(err) : resolve(zip!)),
         ),
       );
       await new Promise<void>((resolve, reject) => {
@@ -268,6 +296,8 @@ export class Backups {
             if (
               !safeEntry(name) ||
               received.has(name) ||
+              (packageEntry.test(name) && entry.uncompressedSize > packageLimit) ||
+              ((entry.externalFileAttributes >>> 16) & 0o170000) === 0o120000 ||
               entry.uncompressedSize > 2 * 1024 ** 3 ||
               (total += entry.uncompressedSize) > 10 * 1024 ** 3
             )
@@ -291,6 +321,9 @@ export class Backups {
                 !manifest ||
                 manifest.format !== 'clever-workbench' ||
                 manifest.version !== 1 ||
+                (manifest.installedTools !== undefined &&
+                  (!Number.isSafeInteger(manifest.installedTools) ||
+                    manifest.installedTools < 0)) ||
                 !manifest.files ||
                 !manifest.files['database.sqlite'] ||
                 Object.keys(manifest.files).length > 100000
@@ -302,6 +335,8 @@ export class Backups {
                   key === 'manifest.json' ||
                   !Number.isSafeInteger(file.size) ||
                   file.size < 0 ||
+                  (packageEntry.test(key) &&
+                    (packageEntry.exec(key)![1] !== file.sha256 || file.size > packageLimit)) ||
                   !/^[a-f0-9]{64}$/.test(file.sha256)
                 )
                   throw new Error('备份文件清单无效。');
@@ -350,6 +385,7 @@ export class Backups {
       this.prepared.set(token, {
         directory,
         manifest,
+        databaseHash: await stagedDatabaseHash(directory),
         protection,
         key: restoredKey,
         legacyRestore,
@@ -366,6 +402,7 @@ export class Backups {
         resources: manifest.resources,
         accounts: manifest.accounts,
         secrets: manifest.secrets,
+        installedTools: manifest.installedTools ?? 0,
         images: Object.keys(manifest.files).filter((n) => n.startsWith('assets/')).length,
       };
     } catch (e) {
@@ -398,10 +435,13 @@ export class Backups {
       localProtection = vault?.prepareRestore();
       vault?.lock();
       await this.writeArchive(recovery, recoveryProtection);
+      if ((await stagedDatabaseHash(prepared.directory)) !== prepared.databaseHash)
+        throw new Error('待恢复数据库已发生变化，请重新校验备份。');
       const replacement = new DatabaseSync(path.join(prepared.directory, 'database.sqlite'));
       let rebound: ReturnType<RestoreProtection['apply']> | undefined;
       try {
-        replacement.exec('BEGIN IMMEDIATE');
+        replacement.exec('PRAGMA trusted_schema=OFF; PRAGMA foreign_keys=ON; BEGIN IMMEDIATE');
+        await verifyToolBackup(prepared.directory, replacement, prepared.manifest, true);
         if (localProtection)
           rebound = localProtection.apply(replacement, prepared.key, prepared.protection);
         else if (prepared.legacyRestore)
@@ -434,6 +474,8 @@ export class Backups {
       } finally {
         replacement.close();
       }
+      // A failed directory or CURRENT switch can be retried with the re-bound keys.
+      prepared.databaseHash = await stagedDatabaseHash(prepared.directory);
       const target = path.join(this.store.root, 'vaults', path.basename(prepared.directory));
       if (target !== prepared.directory) {
         await fsp.rename(prepared.directory, target);
@@ -442,8 +484,10 @@ export class Backups {
       this.store.close();
       this.store.directory = prepared.directory;
       this.store.generation = path.basename(prepared.directory);
+      let opened = false;
       try {
         this.store.db = this.store.open();
+        opened = true;
         atomicWrite(path.join(this.store.root, 'CURRENT'), this.store.generation);
       } catch (e) {
         try {
@@ -452,6 +496,8 @@ export class Backups {
         this.store.directory = oldDirectory;
         this.store.generation = oldGeneration;
         this.store.db = this.store.open();
+        // Opening the replacement switches SQLite journal mode, even on a failed CURRENT write.
+        if (opened) prepared.databaseHash = await stagedDatabaseHash(prepared.directory);
         throw e;
       }
       prepared.key.fill(0);
@@ -560,6 +606,7 @@ async function validateDatabase(
       migrateWorkbench(db);
       migrateTaskPlanning(db);
       migrateLedgerDetails(db);
+      migrateTools(db);
       db.exec(`PRAGMA user_version=${schemaVersion}`);
     }
     validateLedger(db);
@@ -679,6 +726,7 @@ async function validateDatabase(
     if (documents.length !== manifest.documents) throw new Error('备份文档数量不一致。');
     if (rows.length !== manifest.tasks || projects.length !== manifest.projects)
       throw new Error('备份记录数量不一致。');
+    await verifyToolBackup(directory, db, manifest);
     return key;
   } catch (cause) {
     key?.fill(0);

@@ -464,3 +464,249 @@
     transform: translateY(-2px);
   }
 }
+
+.tools-page .breadcrumb {
+  min-width: 0;
+}
+.tools-page .breadcrumb span:last-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.tools-page .tool-actions,
+.tools-page .tool-filters,
+.tool-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+}
+.tools-page .tool-filters {
+  margin-bottom: var(--space-5);
+  justify-content: space-between;
+}
+.tools-page .tool-filters > .ant-input-affix-wrapper {
+  flex: 1 1 190px;
+  max-width: 400px;
+}
+.tools-page .page-heading {
+  flex-wrap: wrap;
+  gap: var(--space-4);
+}
+.tools-page .ant-alert {
+  margin-bottom: var(--space-4);
+  overflow-wrap: anywhere;
+}
+.tool-card .ant-card-body {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  overflow-wrap: anywhere;
+}
+.tool-card .tool-card-open.ant-btn {
+  white-space: normal;
+  text-align: left;
+  max-width: 100%;
+}
+.tool-card h2 {
+  max-width: 100%;
+}
+.tool-card p {
+  flex: 1;
+}
+.tool-meta {
+  padding-top: var(--space-4);
+  font-size: var(--font-small);
+  color: var(--muted);
+}
+.tool-meta .ant-tag {
+  margin: 0;
+}
+.tool-dialog {
+  --dialog-width: 600px;
+  overflow-wrap: anywhere;
+}
+.tool-metadata {
+  display: grid;
+  grid-template-columns: 80px minmax(0, 1fr);
+  gap: var(--space-3);
+  font-size: var(--font-body);
+}
+.tool-metadata dt,
+.tool-dialog .tool-hash {
+  color: var(--secondary);
+}
+.tool-metadata dd {
+  margin: 0;
+}
+.tool-metadata .ant-tag {
+  margin-bottom: 4px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.tool-dialog code {
+  font: var(--font-small) var(--font-mono);
+  overflow-wrap: anywhere;
+}
+.tool-dialog .install-item {
+  border-top: var(--border);
+  padding-top: var(--space-3);
+}
+.tool-dialog h3 {
+  margin: 0 0 var(--space-2);
+  display: flex;
+  gap: var(--space-3);
+  align-items: center;
+  flex-wrap: wrap;
+}
+.tool-dialog p {
+  line-height: var(--leading-reading);
+  margin: var(--space-3) 0;
+}
+.tools-content.sandbox-content {
+  padding: 0;
+  overflow: hidden;
+}
+.tool-sandbox {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg);
+}
+.tool-sandbox > iframe {
+  flex: 1;
+  border: 0;
+  width: 100%;
+  min-height: 0;
+  color-scheme: normal;
+  app-region: no-drag;
+}
+
+/* The native compositor can still route a quick modal click to the frame below it. */
+body:has([data-workbench-dialog]) .tool-sandbox > iframe {
+  pointer-events: none;
+}
+
+.tool-card-actions .ant-checkbox-wrapper {
+  pointer-events: auto;
+  padding: 6px;
+}
+.tool-card:has(.ant-checkbox-checked) {
+  border-color: var(--accent);
+  background: var(--selected);
+}
+
+.tools-page .directory-switch {
+  display: flex;
+  gap: var(--space-5);
+  margin-bottom: var(--space-5);
+  border-bottom: var(--border);
+}
+.directory-switch .ant-btn {
+  padding: 0 3px;
+  height: 38px;
+  font-size: var(--font-body);
+  color: var(--secondary);
+  border-radius: 0;
+  border-bottom: 2px solid transparent;
+}
+.directory-switch .ant-btn[aria-selected='true'] {
+  color: var(--accent);
+  border-bottom-color: var(--accent);
+  font-weight: 600;
+}
+.tools-page .tool-filters select,
+.source-editor :is(select, input[type='password']) {
+  border: var(--border);
+  border-radius: var(--radius-control);
+  min-height: 32px;
+  padding: 4px 9px;
+  color: var(--text);
+  background: var(--panel);
+  font: inherit;
+  max-width: 100%;
+  min-width: 0;
+}
+.tools-page .tool-filters select {
+  flex: 0 1 auto;
+  max-width: min(240px, 100%);
+}
+.tools-page .tool-filters select:focus-visible,
+.source-editor :is(select, input):focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.tool-card .market-top,
+.sources-dialog .source-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  flex-wrap: wrap;
+}
+.market-card h2 {
+  font-weight: 600;
+  font-size: var(--font-subheading);
+}
+.market-card small,
+.source-row small,
+.source-row > div > div {
+  font-size: var(--font-small);
+  color: var(--secondary);
+}
+.market-card p {
+  margin-top: var(--space-3);
+}
+.market-card small:last-child {
+  margin-top: var(--space-3);
+}
+.source-editor,
+.source-editor > label,
+.source-pair label {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  gap: var(--space-2);
+}
+.source-editor {
+  gap: var(--space-4);
+}
+.source-editor > label.ant-checkbox-wrapper {
+  flex-direction: row;
+}
+.source-pair {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-4);
+}
+.sources-dialog .source-row {
+  padding: var(--space-4) 0;
+  border-bottom: var(--border);
+}
+.source-row > div:first-child {
+  min-width: 0;
+  flex: 1 1 240px;
+}
+.source-row .ant-tag {
+  margin-inline-start: var(--space-2);
+}
+.source-row strong {
+  font-size: var(--font-body);
+}
+.source-row .source-controls {
+  display: flex;
+  gap: 2px;
+}
+.sources-dialog [role='status'] {
+  color: var(--secondary);
+  font-size: var(--font-body);
+}
+@media (max-width: 880px) {
+  .tools-page .tool-actions {
+    gap: var(--space-2);
+  }
+  .tool-dialog .modal-actions {
+    flex-wrap: wrap;
+  }
+}

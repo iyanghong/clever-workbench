@@ -1,0 +1,107 @@
+{
+  "schemaVersion": 1,
+  "name": "Clever Workbench 工具广场",
+  "description": "可独立安装、离线使用的工作台工具。",
+  "updatedAt": "2026-12-19T14:59:19.200Z",
+  "tools": [
+    {
+      "sdkVersion": 1,
+      "id": "jwt-codec",
+      "name": "编解码与 JWT 解析",
+      "description": "离线查看 JWT 声明和过期时间，转换 Base64、URL 与 Unicode 文本。",
+      "author": "Clever Workbench",
+      "version": "1.0.0",
+      "tags": [
+        "编解码",
+        "JWT",
+        "文本"
+      ],
+      "permissions": [
+        "clipboard",
+        "storage",
+        "tool:data-format:open",
+        "tool:config-diff:open",
+        "host:documents:write"
+      ],
+      "icon": "BracketsCurlyIcon",
+      "minAppVersion": "0.1.38",
+      "actions": [
+        {
+          "name": "decode-jwt",
+          "title": "解析 JWT",
+          "mode": "headless",
+          "effect": "read"
+        },
+        {
+          "name": "base64",
+          "title": "Base64 编解码",
+          "mode": "headless",
+          "effect": "read"
+        },
+        {
+          "name": "url",
+          "title": "URL 编解码",
+          "mode": "headless",
+          "effect": "read"
+        },
+        {
+          "name": "open",
+          "title": "打开编解码工具",
+          "mode": "ui",
+          "effect": "read"
+        }
+      ],
+      "package": "packages/jwt-codec-1.0.0.cwbtool",
+      "sha256": "511a79e6c06c68733e6aa6d83123d4d087502d46174d4d78ddd8852b08183944",
+      "size": 6787,
+      "updatedAt": "2026-12-19T14:59:19.200Z",
+      "changelog": "支持 UTF-8 编解码、JWT 声明解析和过期时间提示，可打开 Payload、对比两份载荷或确认创建排查笔记。"
+    },
+    {
+      "sdkVersion": 1,
+      "id": "regex-tester",
+      "name": "正则调试器",
+      "description": "实时高亮匹配、查看捕获组和替换预览，附常用运维表达式。",
+      "author": "Clever Workbench",
+      "version": "1.0.0",
+      "tags": [
+        "正则",
+        "文本",
+        "日志"
+      ],
+      "permissions": [
+        "clipboard",
+        "storage",
+        "tool:text-transform:open",
+        "tool:table-data:open"
+      ],
+      "icon": "MagnifyingGlassIcon",
+      "minAppVersion": "0.1.38",
+      "actions": [
+        {
+          "name": "match",
+          "title": "查找匹配",
+          "mode": "headless",
+          "effect": "read"
+        },
+        {
+          "name": "replace",
+          "title": "预览替换",
+          "mode": "headless",
+          "effect": "read"
+        },
+        {
+          "name": "open",
+          "title": "打开正则调试器",
+          "mode": "ui",
+          "effect": "read"
+        }
+      ],
+      "package": "packages/regex-tester-1.0.0.cwbtool",
+      "sha256": "af79b95e5539fe008d9a938323798059ccca4af7a4d087cac11105478f0a974c",
+      "size": 6829,
+      "updatedAt": "2026-12-19T14:59:19.200Z",
+      "changelog": "支持捕获组、高亮、替换预览和运维模板，可将匹配项送入批量文本处理或表格数据转换。"
+    }
+  ]
+}

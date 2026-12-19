@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <link rel="stylesheet" href="../shared/tool.css" />
+    <title>正则调试器</title>
+  </head>
+  <body>
+    <header>
+      <h1>正则调试器</h1>
+      <p>使用 JavaScript 正则表达式实时匹配。替换时可用 $1、$2 引用捕获组。</p>
+    </header>
+    <div class="tools">
+      <input
+        class="grow"
+        type="text"
+        id="pattern"
+        aria-label="正则表达式"
+        spellcheck="false"
+        placeholder="输入表达式，无需前后的 /"
+        maxlength="2048"
+      />
+      <select aria-label="常用模板" id="template">
+        <option value="">常用模板</option>
+        <option value="ip">IPv4 地址</option>
+        <option value="port">端口号</option>
+        <option value="log">错误日志行</option>
+        <option value="email">邮箱地址</option>
+      </select>
+    </div>
+    <div class="row">
+      <div id="flags" class="row"></div>
+      <button id="clear">清空文本</button>
+    </div>
+    <p role="status" id="state"></p>
+    <div class="grid">
+      <section class="card">
+        <h2>测试文本</h2>
+        <textarea
+          id="text"
+          aria-label="测试文本"
+          spellcheck="false"
+          maxlength="250000"
+          placeholder="粘贴要查找的日志或文本"
+        ></textarea>
+      </section>
+      <section class="card">
+        <h2>匹配高亮</h2>
+        <pre id="highlight"></pre>
+      </section>
+    </div>
+    <div class="tools">
+      <button id="lines" disabled>发送到批量文本处理</button>
+      <button id="table" disabled>发送到表格数据转换</button>
+    </div>
+    <details open>
+      <summary>捕获组</summary>
+      <div id="groups"></div>
+    </details>
+    <section class="card">
+      <div class="row">
+        <input
+          type="text"
+          class="grow"
+          aria-label="替换为"
+          placeholder="替换为（留空将删除匹配内容）"
+          id="replacement"
+        /><button id="copy">复制预览</button>
+      </div>
+      <textarea
+        readonly
+        rows="4"
+        aria-label="替换预览"
+        placeholder="替换预览"
+        id="preview"
+      ></textarea>
+    </section>
+    <script type="module" src="./ui.js"></script>
+  </body>
+</html>

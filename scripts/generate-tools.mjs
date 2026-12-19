@@ -30,19 +30,37 @@ export async function discoverTools(root = projectRoot) {
     const toolDirectory = path.join(directory, entry.name);
     const relativeDirectory = path.relative(root, toolDirectory).split(path.sep).join('/');
     const manifestPath = path.join(toolDirectory, 'manifest.ts');
-    if (!(await exists(manifestPath)))
-      throw new Error(`${relativeDirectory} 缺少 manifest.ts。`);
+    if (!(await exists(manifestPath))) throw new Error(`${relativeDirectory} 缺少 manifest.ts。`);
     const { manifest } = await import(pathToFileURL(manifestPath).href);
     if (!manifest || typeof manifest !== 'object')
       throw new Error(`${relativeDirectory}/manifest.ts 必须导出 manifest。`);
     const id = text(manifest.id, 'id', relativeDirectory);
     if (id !== entry.name || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(id))
-      throw new Error(`${relativeDirectory}/manifest.ts 的 id 必须与目录名一致，并使用小写连字符格式。`);
+      throw new Error(
+        `${relativeDirectory}/manifest.ts 的 id 必须与目录名一致，并使用小写连字符格式。`,
+      );
     const renderer = path.join(toolDirectory, 'renderer', 'index.tsx');
     const contract = path.join(toolDirectory, 'contract.ts');
     const controller = path.join(toolDirectory, 'main', 'controller.ts');
     const worker = path.join(toolDirectory, 'main', 'worker.ts');
     const preferences = path.join(toolDirectory, 'main', 'preferences.ts');
+    const actions = path.join(toolDirectory, 'actions.ts');
+    const hasActions = await exists(actions);
+    if (hasActions) {
+      const { actions: declarations, default: handlers } = await import(
+        pathToFileURL(actions).href
+      );
+      const { actionList, toolAction } = await import('../electron/marketplace/validation.ts');
+      const declared = actionList(declarations, toolAction).filter((a) => a.mode === 'headless');
+      if (
+        !handlers ||
+        Object.keys(handlers).length !== declared.length ||
+        declared.some(
+          (a) => !Object.hasOwn(handlers, a.name) || typeof handlers[a.name] !== 'function',
+        )
+      )
+        throw Error(relativeDirectory + '/actions.ts 的动作声明与处理函数不一致。');
+    }
     if (!(await exists(renderer)))
       throw new Error(`${relativeDirectory} 缺少 renderer/index.tsx。`);
     if (!(await exists(contract))) throw new Error(`${relativeDirectory} 缺少 contract.ts。`);
@@ -67,6 +85,7 @@ export async function discoverTools(root = projectRoot) {
       renderer,
       contract,
       controller: hasController ? controller : null,
+      actions: hasActions ? actions : null,
       worker: (await exists(worker)) ? worker : null,
       preferences: (await exists(preferences)) ? preferences : null,
     });
@@ -186,15 +205,32 @@ ${contracts
 `,
   );
 
+  const actionsFile = path.join(root, 'electron', 'tools', 'actions.generated.ts');
+  const providers = tools.filter((tool) => tool.actions);
+  await writeGenerated(
+    actionsFile,
+    providers
+      .map(
+        (tool, i) =>
+          `import handlers${i}, { actions as actions${i} } from '${importer(actionsFile, tool.actions)}';`,
+      )
+      .join('\n') +
+      '\nexport const builtinActions = [\n' +
+      providers
+        .map((tool, i) => `  { id: '${tool.id}', actions: actions${i}, handlers: handlers${i} },`)
+        .join('\n') +
+      '\n];\n',
+  );
+
   const preferenceTools = tools.filter((tool) => tool.preferences);
   await writeGenerated(
     preferencesFile,
     `${preferenceTools
-    .map(
-      (tool) =>
-        `import { validatePreferences as validate${identifier(tool.id)}Preferences } from '${importer(preferencesFile, tool.preferences)}';`,
-    )
-    .join('\n')}
+      .map(
+        (tool) =>
+          `import { validatePreferences as validate${identifier(tool.id)}Preferences } from '${importer(preferencesFile, tool.preferences)}';`,
+      )
+      .join('\n')}
 export function validateToolPreferences(key: string, value: unknown) {
 ${preferenceTools.map((tool) => `  validate${identifier(tool.id)}Preferences(key, value);`).join('\n')}
 }

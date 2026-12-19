@@ -1,0 +1,70 @@
+:root {
+  --bg: var(--cwb-bg);
+  --panel: var(--cwb-panel);
+  --line: var(--cwb-line);
+  --secondary: var(--cwb-secondary);
+  --text: var(--cwb-text);
+  --accent: var(--cwb-accent);
+  --danger: var(--cwb-danger);
+  --border: 1px solid var(--line);
+  --font-mono: ui-monospace, monospace;
+  --font-small: 12px;
+  --font-body: 13px;
+  --font-subheading: 16px;
+  --space-1: 4px;
+  --space-2: 6px;
+  --space-3: 10px;
+  --space-4: 14px;
+  --space-5: 18px;
+  --space-6: 22px;
+  --radius-panel: 12px;
+  --radius-control: 7px;
+  --leading-reading: 1.6;
+  color: var(--text);
+  background: var(--bg);
+  font:
+    13px -apple-system,
+    BlinkMacSystemFont,
+    'PingFang SC',
+    'Microsoft YaHei',
+    sans-serif;
+}
+* {
+  box-sizing: border-box;
+}
+body {
+  margin: 0;
+  padding: 24px;
+}
+.page-heading {
+  margin: 0 0 24px;
+}
+.page-heading h1 {
+  margin: 4px 0;
+  font-size: 24px;
+}
+.page-heading p,
+.eyebrow {
+  color: var(--secondary);
+  margin: 0;
+}
+.utility-panel.ant-card > .ant-card-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px;
+}
+.utility-panel textarea {
+  min-height: 240px;
+  font-family: var(--font-mono);
+}
+.utility-toolbar .ant-select,
+.utility-parameters .ant-select {
+  min-width: 140px;
+}
+.tool-error {
+  color: var(--danger);
+}
+:focus-visible {
+  outline: 2px solid var(--accent);
+}

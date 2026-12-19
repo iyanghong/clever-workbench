@@ -3,14 +3,20 @@ on:
   push:
   pull_request:
   workflow_dispatch:
+    inputs:
+      upgrade_from:
+        description: '仅验收真实升级时填写旧正式版 tag，并在运行时选择当前 latest 的 tag'
+        type: string
+        required: false
 permissions:
   contents: read
 concurrency:
-  group: desktop-${{ github.ref }}
+  group: desktop-${{ github.ref }}-${{ inputs.upgrade_from || 'package' }}
   cancel-in-progress: true
 jobs:
   desktop:
-    timeout-minutes: 25
+    if: ${{ !inputs.upgrade_from }}
+    timeout-minutes: 35
     strategy:
       fail-fast: false
       matrix:
@@ -57,7 +63,9 @@ jobs:
           Get-CimInstance Win32_OperatingSystem | Select-Object Caption,Version,OSArchitecture | ConvertTo-Json | Set-Content 'release/actual-windows.json'
           Get-AuthenticodeSignature $installer.FullName | Select-Object Status,StatusMessage | ConvertTo-Json | Set-Content 'release/windows-signature.json'
       - name: Test installed application
-        run: npm run test:e2e
+        run: npm run test:e2e:desktop
+        env:
+          CWB_TEST_NATIVE_MOUSE: ${{ runner.os == 'macOS' && '1' || '0' }}
       - name: Export packaged Mac migration fixture
         if: runner.os == 'macOS'
         run: node scripts/verify-migration.mjs "$CWB_TEST_EXECUTABLE" release/migration/mac-ci
@@ -84,3 +92,49 @@ jobs:
             release/*.json
             release/migration/
             test-results/
+  verify-upgrade:
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.upgrade_from != '' }}
+    runs-on: macos-latest
+    timeout-minutes: 15
+    env:
+      BASE_TAG: ${{ inputs.upgrade_from }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+      - name: Verify both releases and prepare the previous application
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_REF_TYPE" == tag && "$BASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          node scripts/prepare-release.mjs "$GITHUB_REF_NAME" --check-version
+          node --input-type=module -e 'import { compareVersions } from "./scripts/release-tools/core.mjs"; if (compareVersions(process.env.BASE_TAG, process.env.GITHUB_REF_NAME) >= 0) throw Error("请选择更早的正式版本")'
+          [[ "$(gh api 'repos/{owner}/{repo}/releases/latest' --jq '.tag_name')" == "$GITHUB_REF_NAME" ]]
+          mkdir -p release/baseline
+          cd release/baseline
+          zip="Clever-Workbench-${BASE_TAG#v}-arm64.zip"
+          gh api "repos/{owner}/{repo}/releases/tags/$BASE_TAG" > release.json
+          jq -e --arg tag "$BASE_TAG" '.tag_name == $tag and .draft == false and .prerelease == false' release.json
+          gh release download "$BASE_TAG" --pattern "$zip" --pattern SHA256SUMS
+          for file in "$zip" SHA256SUMS; do
+            hash=$(shasum -a 256 "$file" | cut -d' ' -f1)
+            jq -e --arg name "$file" --arg digest "sha256:$hash" '.assets[] | select(.name == $name) | .state == "uploaded" and .digest == $digest' release.json
+          done
+          shasum -a 256 "$zip" | grep -Fxf SHA256SUMS
+          ditto -x -k "$zip" .
+          codesign --verify --deep --strict 'Clever Workbench.app'
+          [[ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' 'Clever Workbench.app/Contents/Info.plist')" == "${BASE_TAG#v}" ]]
+      - run: npm ci
+      - id: runtime
+        run: npm run setup:electron
+      - name: Check real Release download and bundle with the new updater
+        run: node scripts/verify-electron-update-github.mjs "${GITHUB_REF_NAME#v}"
+      - name: Upgrade a temporary copy and verify its backup and startup outcome
+        if: ${{ !cancelled() && steps.runtime.outcome == 'success' }}
+        run: node scripts/verify-installed-update.mjs --github "$PWD/release/baseline/Clever Workbench.app" "${GITHUB_REF_NAME#v}"
