@@ -1,33 +1,60 @@
 {
   "schemaVersion": 1,
   "kind": "release-draft",
-  "operationChange": "none",
-  "summary": "修复 macOS 更新成功后可能留下解压副本的问题，减少 Spotlight 里的重复应用图标。",
-  "noOperationReason": "安装此版本后，由该版本发起的后续应用内更新会在新版确认启动后自动清理本次旧应用和安装包。已有的灰色搜索记录由 macOS 刷新。",
-  "changes": [],
+  "operationChange": "changed",
+  "summary": "工具广场上线。可以从 Git 仓库安装工具，也能离线导入、分享和串联使用。首次打开新版会升级资料库，如需回退，请在升级前导出完整备份。",
+  "changes": [
+    {
+      "id": "marketplace-install",
+      "summary": "在“工具 → 工具广场”点击“刷新”，即可安装编解码与 JWT 解析、正则调试器。也可以在“管理源”中添加团队仓库。安装前请核对来源、版本和权限。",
+      "guideIds": ["tool-marketplace"]
+    },
+    {
+      "id": "offline-tools",
+      "summary": "在“我的工具”中导入单包或合集，或从卡片菜单导出工具包。批量导出可一次分享多个工具。外部工具安装后离线运行，卸载会同时移除偏好和首页收藏。",
+      "guideIds": ["tool-marketplace"]
+    },
+    {
+      "id": "tool-actions",
+      "summary": "可以把 JWT 的 Payload 直接交给数据格式助手，也能将正则匹配结果交给批量文本处理。工具申请创建任务或文档时，工作台会先展示调用方和准备写入的内容，请核对后再确认。",
+      "guideIds": ["tool-marketplace"]
+    },
+    {
+      "id": "portable-tool-backup",
+      "summary": "完整加密备份会保留已安装的工具、偏好、收藏、工具源和加密凭据。工具分享包只包含程序。新版资料库升级到第 14 版，旧版工作台无法直接打开升级后的资料。",
+      "guideIds": ["full-backup"]
+    }
+  ],
   "review": {
     "status": "completed-with-gaps",
-    "reviewer": "Codex（本机验证）",
-    "checkedAt": "2026-12-09T09:02:54+08:00",
-    "source": "8fc291f81cce383460500f2eebfe6284bd5df037",
-    "environment": "macOS Apple Silicon，使用隔离应用和资料目录验证更新助手。下载边界使用本地 HTTP 夹具和实际构建的 macOS ZIP。",
+    "reviewer": "Codex（隔离自动化核对）",
+    "checkedAt": "2026-12-20T00:21:40+08:00",
+    "source": "42ffa73fed504db51045e740457c42b90637a1d5",
+    "environment": "macOS Apple Silicon 无界面构建与测试，Docker 内的 Linux 虚拟桌面运行 Electron。线上官方源在临时空资料库中验证。",
     "checks": [
       {
-        "guideId": "application-update",
-        "stepIds": ["download"],
+        "guideId": "tool-marketplace",
+        "stepIds": ["browse", "manage", "install"],
         "result": "passed",
-        "evidence": "验证新下载包的解压副本放在 Spotlight 跳过的目录。原生 Electron 续传、SHA-256 和应用签名验证通过。"
+        "evidence": "通过工具源与安装模块匿名读取官方仓库的 master 分支，安装两份工具并逐字节核对安装包。隔离桌面覆盖源配置、索引缓存、安装和升级。"
       },
       {
-        "guideId": "application-update",
-        "stepIds": ["verify"],
+        "guideId": "tool-marketplace",
+        "stepIds": ["actions", "export", "import", "remove"],
         "result": "passed",
-        "evidence": "在隔离测试应用中核对启动后的清理。成功时移除本次旧应用、ZIP 和解压目录，替换失败或路径存在符号链接时保留恢复材料。303 项单元测试通过，3 项跳过。"
+        "evidence": "隔离桌面验证工具互调、创建文档前的确认与取消、单包和合集导入导出、收藏与卸载清理。"
+      },
+      {
+        "guideId": "full-backup",
+        "stepIds": ["start", "choose-file", "keep", "verify-scope"],
+        "result": "passed",
+        "evidence": "在临时资料中验证独立备份密码、完整备份和恢复。新资料目录断网可用已安装工具，保留偏好、收藏和私有源配置。旧版资料与历史备份有迁移回归覆盖。"
       }
     ],
     "knownGaps": [
-      "正式 Release 的真实 GitHub 下载及校验需在发布后验证。旧安装版发起升级时由其内置的旧助手负责安装。",
-      "单路径注销无法移除所有已有灰色图标。Spotlight 对失效记录的显示时机由 macOS 决定。"
+      "未逐项人工核对第三方私有 Git 托管服务、企业凭据助手和系统授权对话框。",
+      "本次发布目标为 macOS Apple Silicon。Windows 更新器的独立测试存在既有失败，未完成 Windows 安装验收。",
+      "从上一正式版经真实 GitHub 资产升级的结果须在发布后单独记录。"
     ]
   }
 }
