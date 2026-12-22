@@ -32,10 +32,12 @@ import { Ledger, initializeLedger } from './ledger';
 import { migrateSystemLedger } from './ledger-migration';
 
 import { migrateTools, toolTables } from './marketplace/migration';
+import { agentTables, migrateAgent } from './agent/migration';
 
-export const schemaVersion = 14;
+export const schemaVersion = 15;
 export const schemaTables = [
   ...toolTables,
+  ...agentTables,
   'projects',
   'tasks',
   'preferences',
@@ -205,6 +207,7 @@ export class Store {
     migrateTaskPlanning(db);
     migrateLedgerDetails(db);
     migrateTools(db);
+    migrateAgent(db);
     db.exec(`PRAGMA user_version=${schemaVersion}`);
     this.ledger = new Ledger(db);
     this.documents = new Documents(db, this.ledger, (value) => this.validateDraft(value));

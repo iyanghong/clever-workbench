@@ -141,3 +141,13 @@ await build({
   format: 'cjs',
   target: 'node24',
 });
+
+await build({
+  entryPoints: ['electron/agent/rag-worker.ts'],
+  outfile: 'dist-electron/agent-rag-worker.cjs',
+  bundle: true,
+  platform: 'node',
+  format: 'cjs',
+  target: 'node24',
+  sourcemap: true,
+});

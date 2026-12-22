@@ -85,8 +85,12 @@ export function Detail({
   useEffect(() => {
     setContext({
       systemId: value.systemId,
+      pageObject:
+        task && !task.deletedAt
+          ? { kind: 'task', id: task.id, title: value.title || task.title }
+          : null,
     });
-  }, [value.systemId, value.environmentId, value.resourceId, value.projectId]);
+  }, [task?.id, task?.deletedAt, value.title, value.systemId, value.environmentId, value.resourceId, value.projectId]);
   const latest = useRef(value);
   const [expanded, setExpanded] = useState(false),
     [dates, setDates] = useState(false),

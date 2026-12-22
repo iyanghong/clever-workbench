@@ -9,10 +9,45 @@ import type { ActionContext, Caller } from './actions';
 
 type Prompt = Extract<ActionMessage, { kind: 'confirm' | 'navigate' }>;
 type Launch = { id: string; caller: Caller; input: ActionInput; expires: number };
+export type ConfirmDetails = Omit<Extract<Prompt, { kind: 'confirm' }>, 'token' | 'kind'> & {
+  actionId?: string;
+};
+export type AgentUiHandler = {
+  confirm(details: ConfirmDetails, ctx: ActionContext): Promise<void>;
+  queueUi(
+    card: {
+      actionId: string;
+      title: string;
+      description?: string;
+      destination: ActionDestination;
+    },
+    ctx: ActionContext,
+  ): void;
+};
 export class ActionUI {
   private current?: { token: string; finish: (yes: boolean, error?: string) => void };
   private tickets = new Map<string, Launch>();
+  private agentHandlers = new Map<string, AgentUiHandler>();
+  private changeListeners = new Set<(module: 'tasks' | 'documents') => void>();
   constructor(private send: (message: ActionMessage) => void) {}
+  onChanged(listener: (module: 'tasks' | 'documents') => void) {
+    this.changeListeners.add(listener);
+    return () => this.changeListeners.delete(listener);
+  }
+  setAgentHandler(agentId: string, handler: AgentUiHandler | null) {
+    if (handler) this.agentHandlers.set(agentId, handler);
+    else this.agentHandlers.delete(agentId);
+  }
+  private handlerFor(ctx: ActionContext): AgentUiHandler | undefined {
+    const actors = [...ctx.caller.parents, ctx.caller];
+    for (const actor of actors) {
+      if (actor.kind === 'agent') {
+        const handler = this.agentHandlers.get(actor.id);
+        if (handler) return handler;
+      }
+    }
+    return undefined;
+  }
   reset() {
     this.tickets.clear();
     this.current?.finish(false, '动作已取消。');
@@ -51,20 +86,57 @@ export class ActionUI {
     });
   }
   async navigate(destination: ActionDestination, ctx: ActionContext) {
+    const agentHandler = this.handlerFor(ctx);
+    if (agentHandler) {
+      const labels: Record<ActionDestination['module'], string> = {
+        home: '工作台首页',
+        tools: '工具目录',
+        tasks: '工作任务',
+        documents: '技术文档',
+        ledger: '技术台账',
+      };
+      agentHandler.queueUi(
+        {
+          actionId: 'host.ui.navigate',
+          title: `前往${labels[destination.module]}`,
+          destination,
+        },
+        ctx,
+      );
+      return { opened: false };
+    }
     await this.request({ kind: 'navigate', token: randomUUID(), destination }, ctx);
     return { opened: true };
   }
-  confirm(
-    details: Omit<Extract<Prompt, { kind: 'confirm' }>, 'token' | 'kind'>,
-    ctx: ActionContext,
-  ) {
-    return this.request({ kind: 'confirm', token: randomUUID(), ...details }, ctx);
+  confirm(details: ConfirmDetails, ctx: ActionContext) {
+    const agentHandler = this.handlerFor(ctx);
+    if (agentHandler) {
+      return ctx.suspendTimeout
+        ? ctx.suspendTimeout(() => agentHandler.confirm(details, ctx))
+        : agentHandler.confirm(details, ctx);
+    }
+    const { actionId: _omit, ...wire } = details;
+    return this.request({ kind: 'confirm', token: randomUUID(), ...wire }, ctx);
   }
   changed(module: 'tasks' | 'documents') {
     this.send({ kind: 'refresh', token: randomUUID(), module });
+    for (const listener of this.changeListeners) listener(module);
   }
   async open(action: ActionDescriptor, input: ActionInput, ctx: ActionContext) {
     const destination: ActionDestination = { module: 'tools', objectId: action.providerId };
+    const agentHandler = this.handlerFor(ctx);
+    if (agentHandler) {
+      agentHandler.queueUi(
+        {
+          actionId: action.id,
+          title: action.title,
+          description: action.description,
+          destination: { ...destination, toolLaunch: input },
+        },
+        ctx,
+      );
+      return { opened: false };
+    }
     if (action.provider === 'builtin-tool')
       return this.navigate({ ...destination, toolLaunch: input }, ctx);
     // The recipient can redeem this once. The invoking tool never receives its value.

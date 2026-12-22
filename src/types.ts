@@ -177,6 +177,7 @@ export interface DesktopAPI {
   marketplace: import('./marketplace-types').MarketplaceAPI;
   actions: import('./marketplace-types').ActionAPI;
   toolSdk: import('./marketplace-types').ToolSdkAPI;
+  agent: import('./agent-types').AgentAPI;
   updateSnapshot(): Promise<import('./update-types').UpdateSnapshot>;
   updateHistory(): Promise<import('./update-types').UpdateHistoryEntry[]>;
   onUpdateHistory(handler: () => void): () => void;

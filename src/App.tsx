@@ -12,6 +12,7 @@ import { GlobalSearch } from './features/search/GlobalSearch';
 import { VaultControl } from './features/vault/VaultProvider';
 import { modules, type Route } from './app/modules';
 import { UpdateBadge, useAppUpdate } from './features/settings/AppUpdate';
+import { AgentPanel } from './features/agent/AgentPanel';
 
 export function App() {
   useEffect(() => {
@@ -26,6 +27,7 @@ export function App() {
   installingRef.current = installing;
   const [route, setRoute] = useState<Route>({ module: 'home' });
   const [collapsed, setCollapsed] = useState(false);
+  const [agentOpen, setAgentOpen] = useState(false);
   const [error, setError] = useState('');
   const [dataVersion, setDataVersion] = useState(0);
   const [pageVersion, setPageVersion] = useState(0);
@@ -36,6 +38,27 @@ export function App() {
   const setContext = useCallback((value: CreationContext) => {
     updateContext(value);
     setContextReady(true);
+  }, []);
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (
+        !event.isComposing &&
+        (event.ctrlKey || event.metaKey) &&
+        event.shiftKey &&
+        event.key.toLowerCase() === 'a'
+      ) {
+        event.preventDefault();
+        setAgentOpen((v) => !v);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    const unsub = window.desktop.onNativeCommand((command) => {
+      if (command === 'agent') setAgentOpen((v) => !v);
+    });
+    return () => {
+      window.removeEventListener('keydown', onKey);
+      unsub();
+    };
   }, []);
   const save = useRef<() => Promise<void>>(async () => {});
   const registerFlush = useCallback((handler: () => Promise<void>) => {
@@ -217,6 +240,8 @@ export function App() {
             navigate={navigate}
             flush={() => save.current()}
             onToggleSidebar={() => setCollapsed((value) => !value)}
+            agentOpen={agentOpen}
+            onToggleAgent={() => setAgentOpen((value) => !value)}
           >
             <QuickCreate
               ready={contextReady}
@@ -225,21 +250,35 @@ export function App() {
               flush={() => save.current()}
             />
           </GlobalSearch>
-          <Suspense
-            key={`${dataVersion}:${pageVersion}`}
-            fallback={
-              <main className="main module-loading" role="status">
-                正在打开…
-              </main>
-            }
-          >
-            <Page
-              route={route}
-              navigate={navigate}
-              registerFlush={registerFlush}
-              setContext={setContext}
+          <div className="workspace-body">
+            <Suspense
+              key={`${dataVersion}:${pageVersion}`}
+              fallback={
+                <main className="main module-loading" role="status">
+                  正在打开…
+                </main>
+              }
+            >
+              <Page
+                route={route}
+                navigate={navigate}
+                registerFlush={registerFlush}
+                setContext={setContext}
+              />
+            </Suspense>
+            <AgentPanel
+              key={dataVersion}
+              open={agentOpen}
+              onClose={() => {
+                setAgentOpen(false);
+                document
+                  .querySelector<HTMLButtonElement>('button[aria-label="切换工作台 Agent"]')
+                  ?.focus();
+              }}
+              pageContext={contextReady ? (context.pageObject ?? null) : null}
+              onOpenSettings={() => void navigate({ module: 'settings', section: 'agent' })}
             />
-          </Suspense>
+          </div>
         </Layout>
         {notice && (
           <div className="toast" role="status">

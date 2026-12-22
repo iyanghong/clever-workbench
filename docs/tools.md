@@ -228,7 +228,7 @@ npm run marketplace:check -- /path/to/your/catalog
 
 - `headless` 返回 JSON。外部处理器签名是 `(input, ctx) => value | Promise<value>`。`ctx` 只有 `tool`、`storage`、`invoke(id, input)`，不提供剪贴板和文件选择。浏览器上下文按次创建，无头工具动作执行上限 10 秒，超时或退出即销毁。
 - `ui` 等待已有编辑保存，再打开目标工具并传递参数，成功返回 `{opened: true}`。接收方使用 `launch`，无需导出同名 JS 处理器。内置页面接收 `launch` 属性。
-- `effect` 为 `read` 或 `write`。工作台对主体写动作逐次确认。外部工具的声明不会替代主进程授权。主进程建立真实身份与完整调用链，同一动作不得重复进入，最多 4 层。访问主体、文件或剪贴板时，每个经过的外部工具都要持有所需权限。Agent 权限另行配置，默认拒绝。首版无后台订阅。
+- `effect` 为 `read` 或 `write`。工作台对主体写动作逐次确认。外部工具的声明不会替代主进程授权。主进程建立真实身份与完整调用链，同一动作不得重复进入，最多 4 层。访问主体、文件或剪贴板时，每个经过的外部工具都要持有所需权限。当调用链包含 `agent` 身份时，无论目标是主体动作还是内置/外部工具动作，均沿整条调用链核验 **Agent 授权策略**（新安装外部工具默认关闭，特定排除的系统与文档不可见），由内置对话触发的所有 `effect: 'write'` 动作在对话流内以待确认卡片人工审批，`mode: 'ui'` 动作转为非抢占式可点击卡片；共享主进程内核预留二期本机 MCP Server 复用同一套授权与确认机制。首版无后台订阅。
 - 输入为 JSON 对象，输入输出各最多 2 MB。Schema 支持 `object`、`array`、`string`、`number`、`integer`、`boolean`、`null`，以及 `description`、`enum`、`properties`、`required`、`additionalProperties`、`items`、`minimum`、`maximum`、`minLength`、`maxLength`、`minItems`、`maxItems`。建议显式限制额外字段。
 
 优先声明精确权限，如 `tool:data-format:process`。需要访问同一工具所有动作时，可声明 `tool:data-format:*`。`tools:invoke` 可调用所有工具动作，范围不含主体。每个内置效率工具另有 `tool.<id>.open`，支持对应计算参数的可选子集。
@@ -245,8 +245,11 @@ npm run marketplace:check -- /path/to/your/catalog
 | --- | --- | --- |
 | `host.search.query` | `host:search:read` | `query`、可选 `limit`。只返回类型、ID、标题和上下文。 |
 | `host.tasks.list` | `host:tasks:read` | 可选 `keyword`、`systemId`、`status`（`open`、`completed`、`all`）、`limit`。返回未删除任务摘要。 |
-| `host.documents.list`、`host.documents.get` | `host:documents:read` | 目录支持 `keyword`、`systemId`、`limit`。详情按 `id` 读取未删除文档及 Markdown。 |
-| `host.ledger.systems`、`host.ledger.system-summary` | `host:ledger:read` | 系统列表支持 `keyword`、`limit`。摘要按 `systemId` 返回系统、环境、服务、部署节点、资源、入口及账号角色。 |
+| `host.documents.list`、`host.documents.get`、`host.documents.outline`、`host.documents.read-section` | `host:documents:read` | 目录支持 `keyword`、`systemId`、`limit`；详情按 `id` 读取未删除文档 Markdown；大纲与分段动作供 Agent 按章节或行范围读取长文档（本地图片以 `[图片]` 占位）。 |
+| `host.ledger.systems`、`host.ledger.system-summary` | `host:ledger:read` | 系统列表支持 `keyword`、`limit`。摘要按 `systemId` 仅返回系统结构与账号角色，不含连接详情与用户名，面向外部工具最小化投影。 |
+| `host.ledger.system-detail` | `host:ledger:detail` | 仅面向工作台 Agent（不在外部工具清单权限白名单内）：返回服务仓库、部署节点地址/端口/路径与字段、资源连接、访问入口地址、运维清单、文档引用及账号用途/用户名/备注/`secretKinds`，严禁暴露 Vault 明文凭据。 |
+| `host.guidance.list`、`host.guidance.get` | `host:guidance:read` | 只读查询随应用打包的内置功能操作指引目录与步骤详情。 |
+| `host.knowledge.search` | `host:knowledge:read` | 仅面向工作台 Agent（不在外部工具清单权限白名单内）：混合检索工作台技术文档、台账非凭据摘要、任务与操作指引，返回带命中片段与归属的融合结果；未启用向量时自动降级为关键词检索。 |
 | `host.ui.navigate` | `host:ui:navigate` | `module` 可为 `home`、`tools`、`tasks`、`documents`、`ledger`。后三者可指定 `objectId`。 |
 | `host.tasks.create`、`host.documents.create` | `host:tasks:write` 或 `host:documents:write` | `title` 必填，可附 `markdown` 与 `systemId`。用户核对完整调用链、归属和内容，确认后写入并返回 `{id}`。拒绝不写入。 |
 

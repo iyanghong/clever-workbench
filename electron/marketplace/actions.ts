@@ -69,6 +69,7 @@ export interface ActionContext {
   signal: AbortSignal;
   check: () => void;
   invoke: (id: string, input: unknown) => Promise<unknown>;
+  suspendTimeout?: <T>(fn: () => Promise<T>) => Promise<T>;
 }
 export type ExecuteAction = (
   action: ActionDescriptor,
@@ -84,6 +85,8 @@ type Dependencies = {
   external: ExecuteAction;
   host?: ExecuteAction;
   agentPolicy?: (agent: string, permission: string) => boolean;
+  confirmWrite?: (action: ActionDescriptor, input: ActionInput, ctx: ActionContext) => Promise<void>;
+  headlessTimeoutMs?: number;
 };
 export function computeBuiltin(action: ActionDescriptor, input: ActionInput) {
   const tool = builtinActions.find((t) => t.id === action.providerId);
@@ -94,6 +97,20 @@ type Active = { ids: string[]; controller: AbortController };
 export class ActionBroker {
   private active = new Set<Active>();
   constructor(private options: Dependencies) {}
+  setAgentHandlers(handlers: {
+    agentPolicy?: (agent: string, permission: string) => boolean;
+    confirmWrite?: (
+      action: ActionDescriptor,
+      input: ActionInput,
+      ctx: ActionContext,
+    ) => Promise<void>;
+  }) {
+    if (handlers.agentPolicy !== undefined) this.options.agentPolicy = handlers.agentPolicy;
+    if (handlers.confirmWrite !== undefined) this.options.confirmWrite = handlers.confirmWrite;
+  }
+  agentCaller(id = 'workbench-chat'): Caller {
+    return { kind: 'agent', id, chain: [], parents: [] };
+  }
   caller(id: string, previous?: Caller): Caller {
     const tool = this.options.registry.tool(id);
     return {
@@ -121,7 +138,9 @@ export class ActionBroker {
     );
   }
   private authorized(caller: Caller, action: ActionDescriptor) {
-    const actors = action.provider === 'host' ? [...caller.parents, caller] : [caller];
+    const chain = [...caller.parents, caller];
+    const hasAgent = chain.some((actor) => actor.kind === 'agent');
+    const actors = action.provider === 'host' || hasAgent ? chain : [caller];
     return actors.every((actor) => this.allows(actor, action.requiredPermission));
   }
   requireCapability(caller: Caller, permission: string) {
@@ -150,7 +169,13 @@ export class ActionBroker {
       if (!toolId || job.ids.includes(toolId))
         job.controller.abort(Error('工具已关闭或发生变化，调用已取消。'));
   }
-  async invoke(caller: Caller, id: string, value: unknown, signal?: AbortSignal): Promise<unknown> {
+  async invoke(
+    caller: Caller,
+    id: string,
+    value: unknown,
+    signal?: AbortSignal,
+    parentSuspend?: <T>(fn: () => Promise<T>) => Promise<T>,
+  ): Promise<unknown> {
     const { registry, generation, guard } = this.options;
     const action = registry.get(id);
     validateActionData(value, action.inputSchema);
@@ -177,13 +202,46 @@ export class ActionBroker {
       guard(expected);
       this.checkCaller(next);
     };
+    const needsTimeout = action.mode === 'headless' && action.provider !== 'host';
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let remainingMs = this.options.headlessTimeoutMs ?? 10000;
+    let timerStartedAt = 0;
+    let suspendedDepth = 0;
+    const armTimer = () => {
+      if (!needsTimeout || suspendedDepth > 0 || timer || remainingMs <= 0) return;
+      timerStartedAt = Date.now();
+      timer = setTimeout(
+        () => job.controller.abort(Error('执行超时，已在 10 秒后停止工具动作。')),
+        remainingMs,
+      );
+    };
+    const pauseTimer = () => {
+      if (!timer) return;
+      clearTimeout(timer);
+      timer = undefined;
+      remainingMs = Math.max(100, remainingMs - (Date.now() - timerStartedAt));
+    };
+    const suspendTimeout = async <T>(fn: () => Promise<T>): Promise<T> => {
+      const runOwn = async () => {
+        suspendedDepth++;
+        pauseTimer();
+        try {
+          return await fn();
+        } finally {
+          suspendedDepth--;
+          if (suspendedDepth === 0 && !effective.aborted) armTimer();
+        }
+      };
+      return parentSuspend ? parentSuspend(runOwn) : runOwn();
+    };
     const ctx: ActionContext = {
       caller: next,
       signal: effective,
       check,
+      suspendTimeout,
       invoke: (actionId, params) => {
         check();
-        return this.invoke(next, actionId, params, effective);
+        return this.invoke(next, actionId, params, effective, suspendTimeout);
       },
     };
     const execute =
@@ -196,21 +254,22 @@ export class ActionBroker {
             : this.options.external;
     if (!execute) throw Error('该动作不可用。');
     this.active.add(job);
-    const timer =
-      action.mode === 'headless' && action.provider !== 'host'
-        ? setTimeout(
-            () => job.controller.abort(Error('执行超时，已在 10 秒后停止工具动作。')),
-            10000,
-          )
-        : undefined;
     try {
       check();
+      const hasAgent = [...next.parents, next].some((actor) => actor.kind === 'agent');
+      if (hasAgent && action.provider !== 'host' && action.effect === 'write') {
+        if (!this.options.confirmWrite) throw Error('写动作确认通道不可用。');
+        await suspendTimeout(() => this.options.confirmWrite!(action, input, ctx));
+        check();
+      }
+      // Start the 10-second headless execution timeout only after human approval resolves.
+      armTimer();
       const result = await execute(action, input, ctx);
       check();
       validateActionData(result, action.outputSchema, '动作结果');
       return result;
     } finally {
-      clearTimeout(timer);
+      if (timer) clearTimeout(timer);
       this.active.delete(job);
       job.controller.abort(Error('上层动作已结束。'));
     }

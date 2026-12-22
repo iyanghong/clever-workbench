@@ -26,6 +26,7 @@ import {
   type MasterPasswordAction,
 } from './MasterPasswordDialog';
 import { AnalysisModels } from './AnalysisModels';
+import { AgentSettings } from '../agent/AgentSettings';
 import { AboutUpdate } from './AppUpdate';
 const message = (cause: unknown) =>
   String(cause).replace(/^Error: Error invoking remote method '[^']+': Error: /, '');
@@ -65,7 +66,9 @@ export function SettingsPage({ setContext, route }: ModuleProps) {
     if (
       !snapshot ||
       !route.section ||
-      !['appearance', 'vault', 'backup', 'about', 'guidance', 'models'].includes(route.section)
+      !['appearance', 'vault', 'backup', 'about', 'guidance', 'models', 'agent'].includes(
+        route.section,
+      )
     )
       return;
     setSection(route.section);
@@ -600,6 +603,12 @@ export function SettingsPage({ setContext, route }: ModuleProps) {
                 label: '分析模型',
                 disabled: Boolean(busy),
                 children: <AnalysisModels />,
+              },
+              {
+                key: 'agent',
+                label: '工作台 Agent',
+                disabled: Boolean(busy),
+                children: <AgentSettings />,
               },
               {
                 key: 'about',

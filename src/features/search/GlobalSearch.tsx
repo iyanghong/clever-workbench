@@ -8,6 +8,7 @@ import {
   SidebarSimpleIcon,
   MoonIcon,
   SunIcon,
+  RobotIcon,
 } from '@phosphor-icons/react';
 import { Dialog } from '../../shared/Dialog';
 import { routeForHit, type ModuleProps } from '../../app/modules';
@@ -20,11 +21,15 @@ export function GlobalSearch({
   flush,
   children,
   onToggleSidebar,
+  agentOpen,
+  onToggleAgent,
 }: {
   navigate: ModuleProps['navigate'];
   flush: () => Promise<void>;
   children?: ReactNode;
   onToggleSidebar?: () => void;
+  agentOpen?: boolean;
+  onToggleAgent?: () => void;
 }) {
   const { token } = theme.useToken();
   const dark = token.colorBgLayout === '#14171c';
@@ -153,6 +158,21 @@ export function GlobalSearch({
         />
       </Tooltip>
       <GuidanceButton placement="search" accessibleLabel="搜索与新建使用指引" />
+      {onToggleAgent && (
+        <Tooltip
+          title={`工作台 Agent（${window.desktop.platform === 'darwin' ? '⌘⇧A' : 'Ctrl+Shift+A'}）`}
+        >
+          <Button
+            type={agentOpen ? 'primary' : 'text'}
+            aria-label="切换工作台 Agent"
+            aria-pressed={Boolean(agentOpen)}
+            icon={<RobotIcon size={18} />}
+            onClick={onToggleAgent}
+          >
+            Agent
+          </Button>
+        </Tooltip>
+      )}
       {children}
       {error && !open && (
         <span className="error-text" role="alert">

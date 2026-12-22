@@ -2,10 +2,12 @@ import type { ComponentType } from 'react';
 import type { Icon } from '@phosphor-icons/react';
 import type { ObjectContext } from '../ledger-types';
 import type { Snapshot } from '../types';
+import type { AgentPageContext } from '../agent-types';
 import type { Route } from './modules';
 export type CreationContext = Partial<ObjectContext> & {
   projectId?: string | null;
   accessId?: string | null;
+  pageObject?: AgentPageContext | null;
 };
 export type CreationProps = {
   snapshot: Snapshot;

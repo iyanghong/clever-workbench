@@ -61,6 +61,7 @@ import {
 import { SystemExportDialog } from './SystemExportDialog';
 import { SystemActionsMenu } from './SystemActionsMenu';
 import { FavoriteButton } from '../home/FavoriteButton';
+import { AgentExclusionToggle } from '../agent/AgentExclusionToggle';
 import { SecretCopyButton } from '../vault/SecretCopyButton';
 import { secretLabels } from '../../vault-types';
 import {
@@ -336,7 +337,14 @@ export function LedgerWorkspace({ route, navigate, registerFlush, setContext }: 
     localStorage.setItem('ledger-workspace', JSON.stringify(memory.current));
   }, [systemId, view]);
   useEffect(() => {
-    setContext(selectionContext(snapshot, systemId, view.environment, selected));
+    const ctx = selectionContext(snapshot, systemId, view.environment, selected);
+    const activeSystem = snapshot?.systems.find((s) => s.id === systemId);
+    setContext({
+      ...ctx,
+      pageObject: activeSystem
+        ? { kind: 'system', id: activeSystem.id, title: activeSystem.name }
+        : null,
+    });
   }, [snapshot, systemId, view.environment, selected]);
   useEffect(() => {
     if (list.current && !selected)
@@ -790,6 +798,7 @@ export function LedgerWorkspace({ route, navigate, registerFlush, setContext }: 
               onExportGuidance={() => guidance.openLibrary('system-export')}
               onGuidance={() => guidance.openLibrary('systems')}
             />
+            <AgentExclusionToggle kind="system" id={systemId} onError={setError} />
             <FavoriteButton
               item={{ kind: 'system', id: systemId }}
               snapshot={snapshot}

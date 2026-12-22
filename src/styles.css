@@ -2455,6 +2455,18 @@
   flex: 1;
   min-height: 0;
 }
+.workspace-body {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  overflow: hidden;
+  position: relative;
+}
+.workspace-body > .main {
+  flex: 1;
+  min-width: 0;
+}
 .workspace-shell .window-toolbar {
   height: 46px;
 }

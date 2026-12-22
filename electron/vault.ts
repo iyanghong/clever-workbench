@@ -84,20 +84,39 @@ export function initializeVault(db: DatabaseSync) {
     value TEXT NOT NULL, updatedAt INTEGER NOT NULL, PRIMARY KEY(accountId,kind)
   );`);
 }
+type AuxSecretTable = {
+  table: string;
+  idCol: string;
+  aadPrefix: string;
+  errorLabel: string;
+};
+const auxSecretTables: AuxSecretTable[] = [
+  { table: 'tool_source_secrets', idCol: 'sourceId', aadPrefix: 'tool-source:', errorLabel: '工具源凭据' },
+  {
+    table: 'model_provider_secrets',
+    idCol: 'providerId',
+    aadPrefix: 'model-provider:',
+    errorLabel: '模型服务凭据',
+  },
+  { table: 'agent_secrets', idCol: 'scope', aadPrefix: 'agent-secret:', errorLabel: 'Agent 凭据' },
+];
 const sourceAad = (id: string) => 'tool-source:' + id;
+const providerAad = (id: string) => 'model-provider:' + id;
+const agentSecretAad = (scope: string) => 'agent-secret:' + scope;
 const tokenLimit = 8192;
-function sourceSecrets(db: DatabaseSync) {
+function auxSecretRows(db: DatabaseSync, spec: AuxSecretTable) {
   // Older portable backups are authenticated before their schema migration.
-  if (
-    !db
-      .prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='tool_source_secrets'")
-      .get()
-  )
+  if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(spec.table))
     return [];
-  return db.prepare('SELECT sourceId,value,updatedAt FROM tool_source_secrets').all();
+  return db
+    .prepare(`SELECT ${spec.idCol} AS id, value, updatedAt FROM ${spec.table}`)
+    .all() as Array<{ id: string; value: string; updatedAt: number }>;
 }
 function hasSecrets(db: DatabaseSync) {
-  return !!db.prepare('SELECT 1 FROM secrets LIMIT 1').get() || !!sourceSecrets(db).length;
+  return (
+    !!db.prepare('SELECT 1 FROM secrets LIMIT 1').get() ||
+    auxSecretTables.some((spec) => auxSecretRows(db, spec).length > 0)
+  );
 }
 export function validateVault(db: DatabaseSync) {
   const row = db.prepare("SELECT value FROM preferences WHERE key='vaultConfig'").get();
@@ -106,18 +125,22 @@ export function validateVault(db: DatabaseSync) {
   if (system) validateSystemProtection(JSON.parse(String(system.value)));
   if (row && system) throw new Error('凭据保护方式冲突。');
   const secrets = db.prepare('SELECT * FROM secrets').all();
-  const sources = sourceSecrets(db);
-  for (const item of sources) {
-    if (
-      typeof item.sourceId !== 'string' ||
-      !Number.isSafeInteger(item.updatedAt) ||
-      typeof item.value !== 'string' ||
-      item.value.length > 16384
-    )
-      throw Error('工具源凭据格式无效。');
-    validateSealed(JSON.parse(item.value), tokenLimit);
+  let auxCount = 0;
+  for (const spec of auxSecretTables) {
+    const rows = auxSecretRows(db, spec);
+    auxCount += rows.length;
+    for (const item of rows) {
+      if (
+        typeof item.id !== 'string' ||
+        !Number.isSafeInteger(item.updatedAt) ||
+        typeof item.value !== 'string' ||
+        item.value.length > 16384
+      )
+        throw Error(`${spec.errorLabel}格式无效。`);
+      validateSealed(JSON.parse(item.value), tokenLimit);
+    }
   }
-  if ((secrets.length || sources.length) && !row && !system) throw new Error('秘密缺少保护材料。');
+  if ((secrets.length || auxCount) && !row && !system) throw new Error('秘密缺少保护材料。');
   for (const item of secrets) {
     if (
       !['password', 'token', 'privateKey'].includes(String(item.kind)) ||
@@ -132,16 +155,18 @@ export function validateVault(db: DatabaseSync) {
 const secretAad = (accountId: string, kind: SecretKind) =>
   `clever-workbench/secret/1/${accountId}/${kind}`;
 function reencryptSecrets(db: DatabaseSync, sourceKey: Buffer, targetKey: Buffer) {
-  for (const row of sourceSecrets(db)) {
-    const aad = sourceAad(String(row.sourceId)),
-      bytes = unseal(JSON.parse(String(row.value)), sourceKey, aad, tokenLimit);
-    try {
-      db.prepare('UPDATE tool_source_secrets SET value=? WHERE sourceId=?').run(
-        JSON.stringify(seal(bytes, targetKey, aad)),
-        row.sourceId,
-      );
-    } finally {
-      bytes.fill(0);
+  for (const spec of auxSecretTables) {
+    for (const row of auxSecretRows(db, spec)) {
+      const aad = spec.aadPrefix + String(row.id),
+        bytes = unseal(JSON.parse(String(row.value)), sourceKey, aad, tokenLimit);
+      try {
+        db.prepare(`UPDATE ${spec.table} SET value=? WHERE ${spec.idCol}=?`).run(
+          JSON.stringify(seal(bytes, targetKey, aad)),
+          row.id,
+        );
+      } finally {
+        bytes.fill(0);
+      }
     }
   }
   for (const row of db.prepare('SELECT accountId,kind,value FROM secrets').all()) {
@@ -183,17 +208,19 @@ export async function verifyVaultIntegrity(
       );
       bytes.fill(0);
     }
-    for (const source of sourceSecrets(db)) {
-      const bytes = unseal(
-        JSON.parse(String(source.value)),
-        key,
-        sourceAad(String(source.sourceId)),
-        tokenLimit,
-      );
-      try {
-        if (!bytes.length || bytes.some((value) => value < 33 || value > 126)) throw Error();
-      } finally {
-        bytes.fill(0);
+    for (const spec of auxSecretTables) {
+      for (const item of auxSecretRows(db, spec)) {
+        const bytes = unseal(
+          JSON.parse(String(item.value)),
+          key,
+          spec.aadPrefix + String(item.id),
+          tokenLimit,
+        );
+        try {
+          if (!bytes.length || bytes.some((value) => value < 33 || value > 126)) throw Error();
+        } finally {
+          bytes.fill(0);
+        }
       }
     }
     return Buffer.from(key);
@@ -688,6 +715,50 @@ export class Vault {
       .get(id);
     if (!row) throw Error('请重新填写工具源 Token。');
     const bytes = unseal(JSON.parse(String(row.value)), key, sourceAad(id), tokenLimit);
+    try {
+      return bytes.toString('utf8');
+    } finally {
+      bytes.fill(0);
+    }
+  }
+  sealModelProviderKey(id: string, apiKey: string) {
+    if (!/^[!-~]{1,8192}$/.test(apiKey)) throw Error('请输入有效的模型服务 API Key。');
+    const bytes = Buffer.from(apiKey);
+    try {
+      return JSON.stringify(seal(bytes, this.requireKey(), providerAad(id)));
+    } finally {
+      bytes.fill(0);
+    }
+  }
+  modelProviderKey(id: string) {
+    const key = this.requireKey();
+    const row = this.store.db
+      .prepare('SELECT value FROM model_provider_secrets WHERE providerId=?')
+      .get(id);
+    if (!row) throw Error('请重新填写模型服务 API Key。');
+    const bytes = unseal(JSON.parse(String(row.value)), key, providerAad(id), tokenLimit);
+    try {
+      return bytes.toString('utf8');
+    } finally {
+      bytes.fill(0);
+    }
+  }
+  sealAgentSecret(scope: string, secret: string) {
+    if (!/^[!-~]{1,8192}$/.test(secret)) throw Error('请输入有效的服务密钥。');
+    const bytes = Buffer.from(secret);
+    try {
+      return JSON.stringify(seal(bytes, this.requireKey(), agentSecretAad(scope)));
+    } finally {
+      bytes.fill(0);
+    }
+  }
+  agentSecret(scope: string) {
+    const key = this.requireKey();
+    const row = this.store.db
+      .prepare('SELECT value FROM agent_secrets WHERE scope=?')
+      .get(scope);
+    if (!row) return '';
+    const bytes = unseal(JSON.parse(String(row.value)), key, agentSecretAad(scope), tokenLimit);
     try {
       return bytes.toString('utf8');
     } finally {

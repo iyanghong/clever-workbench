@@ -97,6 +97,38 @@ const api: DesktopAPI = {
     call: (token, method, args) => call('sandbox-call', token, method, args),
     close: (token) => call('sandbox-close', token),
   },
+  agent: {
+    state: () => call('agent-state'),
+    saveProvider: (draft) => call('agent-provider-save', draft),
+    deleteProvider: (id) => call('agent-provider-delete', id),
+    testProvider: (draft) => call('agent-provider-test', draft),
+    confirmProviderConsent: (id) => call('agent-provider-consent', id),
+    updateSettings: (patch) => call('agent-settings-update', patch),
+    setExcluded: (kind, id, excluded) => call('agent-excluded-set', kind, id, excluded),
+    saveEmbedding: (draft) => call('agent-embedding-save', draft),
+    testEmbedding: (draft) => call('agent-embedding-test', draft),
+    pauseIndex: (paused) => call('agent-index-pause', paused),
+    rebuildIndex: () => call('agent-index-rebuild'),
+    clearIndex: () => call('agent-index-clear'),
+    listSessions: (query) => call('agent-sessions-list', query),
+    getSession: (id) => call('agent-session-get', id),
+    createSession: (input) => call('agent-session-create', input),
+    renameSession: (id, title) => call('agent-session-rename', id, title),
+    updateSessionModel: (id, providerId, model) =>
+      call('agent-session-model', id, providerId, model),
+    deleteSession: (id) => call('agent-session-delete', id),
+    clearSessions: () => call('agent-sessions-clear'),
+    sendMessage: (input) => call('agent-message-send', input),
+    continueTurn: (sessionId) => call('agent-turn-continue', sessionId),
+    stopTurn: (sessionId) => call('agent-turn-stop', sessionId),
+    respondApproval: (token, approved) => call('agent-approval-respond', token, approved),
+    activateUiCard: (sessionId, cardId) => call('agent-ui-card-activate', sessionId, cardId),
+    onEvent(handler) {
+      const listener = (_event: unknown, value: Parameters<typeof handler>[0]) => handler(value);
+      ipcRenderer.on('agent-event', listener);
+      return () => ipcRenderer.removeListener('agent-event', listener);
+    },
+  },
   tools: {
     state: (id) => call('tool-state', id),
     command: (id, command) => call('tool-command', id, command),

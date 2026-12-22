@@ -1,6 +1,7 @@
 import { migrateLedgerDetails, validateDocumentRefs } from './ledger-details';
 import { WorkspaceLedger } from './ledger-workspace';
 import { migrateTools } from './marketplace/migration';
+import { migrateAgent, validateAgentTables } from './agent/migration';
 import { packageEntry, toolRows, stageTools, verifyToolBackup } from './marketplace/backup-tools';
 import { packageLimit } from './marketplace/package';
 import type { InstalledTool } from '../src/marketplace-types';
@@ -607,8 +608,10 @@ async function validateDatabase(
       migrateTaskPlanning(db);
       migrateLedgerDetails(db);
       migrateTools(db);
+      migrateAgent(db);
       db.exec(`PRAGMA user_version=${schemaVersion}`);
     }
+    validateAgentTables(db);
     validateLedger(db);
     const taskTags = new TaskTags(db);
     taskTags.validate();

@@ -29,6 +29,7 @@ import { useSaveGroup } from '../../shared/useSaveGroup';
 import { dateLabel } from '../../domain';
 import { Dialog } from '../../shared/Dialog';
 import { GuidanceButton } from '../guidance/Guidance';
+import { AgentExclusionToggle } from '../agent/AgentExclusionToggle';
 
 export function DocumentsPage({ route, navigate, registerFlush, setContext }: ModuleProps) {
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null),
@@ -376,8 +377,19 @@ function DocumentEditor({
       environmentId: form.value.environmentId,
       resourceId: form.value.resourceId,
       projectId: form.value.projectId,
+      pageObject: document.deletedAt
+        ? null
+        : { kind: 'document', id: document.id, title: form.value.title || '未命名文档' },
     });
-  }, [form.value.systemId, form.value.environmentId, form.value.resourceId, form.value.projectId]);
+  }, [
+    document.id,
+    document.deletedAt,
+    form.value.title,
+    form.value.systemId,
+    form.value.environmentId,
+    form.value.resourceId,
+    form.value.projectId,
+  ]);
   const latest = useRef(form.value);
   latest.current = form.value;
   const sectionRef = useRef<HTMLElement>(null);
@@ -513,6 +525,9 @@ function DocumentEditor({
               >
                 大纲
               </Button>
+            )}
+            {!document.deletedAt && (
+              <AgentExclusionToggle kind="document" id={document.id} onError={onError} />
             )}
             <Button
               htmlType="button"

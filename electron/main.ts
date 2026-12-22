@@ -42,6 +42,7 @@ import { AnalysisModelSettings, verifyAnalysisModel } from './analysis-model-set
 import { prepareOllamaInstaller } from './ollama-installer';
 import { validLocalModel } from '../src/ledger-import-types';
 import { LocalLedgerImports } from './ledger-import';
+import { AgentService } from './agent/service';
 
 protocol.registerSchemesAsPrivileged([
   {
@@ -63,6 +64,7 @@ let window: BrowserWindow | null = null,
   systemExports: SystemExports,
   tools: Tools,
   marketplace: ToolMarketplace,
+  agentService: AgentService | undefined,
   vault: Vault,
   secretClipboard: SecretClipboard,
   restoring = false,
@@ -84,6 +86,10 @@ let guidanceDevice: GuidanceDevice | undefined;
 let updateFrozen = false;
 const activeOperations = new Set<Promise<unknown>>();
 const updateReadChannels = new Set([
+  'agent-state',
+  'agent-sessions-list',
+  'agent-session-get',
+  'agent-turn-stop',
   'local-ledger-state',
   'guidance-availability',
   'guidance-versions',
@@ -323,6 +329,8 @@ function createWindow() {
     void (async () => {
       try {
         await marketplace.cancelActions();
+        agentService?.abortAll('窗口正在关闭。');
+        await agentService?.index.whenIdle();
         if (tools.busy || marketplace.busy)
           throw new Error('工具任务尚未完成，请等待完成后再退出。');
         if (localImports?.busy)
@@ -359,6 +367,7 @@ function createWindow() {
     })();
   });
   window.on('closed', () => {
+    agentService?.abortAll('窗口已关闭。');
     marketplace.reset();
     backupSelections.clear();
     for (const token of backups.prepared.keys()) void backups.discard(token).catch(() => {});
@@ -490,6 +499,7 @@ app
         if (restoring || rotatingProtection || closePending)
           throw Error('请等待资料保护或关闭操作完成后再更新。');
         if (tools.busy || marketplace.busy) throw Error('工具任务尚未完成，请等待完成后再更新。');
+        if (agentService?.busy) throw Error('请先停止正在进行的 Agent 对话，再安装更新。');
         if (localImports?.busy || localImports?.pending)
           throw Error('请先完成或取消本地文件导入，再安装更新。');
         if (!backupProtection(store.db))
@@ -498,7 +508,10 @@ app
       flush: flushRenderer,
       freeze: (value) => {
         updateFrozen = value;
-        if (value) vault?.cancelMacUnlockRequest();
+        if (value) {
+          vault?.cancelMacUnlockRequest();
+          agentService?.abortAll('正在准备安装更新。');
+        }
       },
       idle: async () => {
         let timer: ReturnType<typeof setTimeout> | undefined;
@@ -606,6 +619,7 @@ app
         if (!status.unlocked) void secretClipboard?.clearOwned();
         if (!status.unlocked) localImports?.onVaultLocked();
         if (!status.unlocked) marketplace?.sources.cancelPrivate();
+        if (!status.unlocked) agentService?.onVaultLocked();
         window?.webContents.send('vault-status', status);
       },
       {
@@ -635,9 +649,31 @@ app
           if (closePending) throw Error('窗口正在关闭，请稍后重试。');
         },
         backupBusy: () => backups.busy,
+        onToolUninstalled: (id) => agentService?.onExternalToolUninstalled(id),
       },
       secureHandler,
     );
+    const guidanceDir = path.join(__dirname, 'guidance');
+    agentService = new AgentService({
+      store,
+      vault,
+      registry: marketplace.registry,
+      broker: marketplace.broker,
+      ui: marketplace.ui,
+      hostActions: marketplace.hostActions,
+      getGuidance: () => readBundledGuidance(guidanceDir).catch(() => null),
+      sendFetch: (url, options) => net.fetch(url as string, options),
+      onEvent: (event) => {
+        if (window && !window.isDestroyed()) window.webContents.send('agent-event', event);
+      },
+      guardConfigWrite: () => {
+        writable();
+        if (closePending) throw new Error('窗口正在关闭，请稍后重试。');
+        if (backups.busy) throw new Error('请等待备份或恢复完成后再修改 Agent 配置。');
+      },
+      resourcesDir: __dirname,
+    });
+    agentService.registerIpc(secureHandler);
     exportFiles = new ExportFiles(store, renderExportDocument);
     systemExports = new SystemExports(store, vault, exportFiles);
     const modelSettings = new AnalysisModelSettings(
@@ -870,11 +906,15 @@ app
     });
     secureHandler('ledger-capture', (input) => {
       writable();
-      return vault.capture(input);
+      const result = vault.capture(input);
+      agentService?.onWorkspaceMutated();
+      return result;
     });
     secureHandler('ledger-batch', (input) => {
       writable();
-      return vault.captureBatch(input);
+      const result = vault.captureBatch(input);
+      agentService?.onWorkspaceMutated();
+      return result;
     });
     secureHandler('access-copy-secrets', (id, target) => {
       writable();
@@ -903,6 +943,8 @@ app
       applyTheme();
       if (command.type === 'settings')
         window?.webContents.send('settings-changed', result.snapshot.settings);
+      else if (command.type === 'document.purge') agentService?.onDocumentPurged(command.id);
+      else agentService?.onWorkspaceMutated();
       return result;
     });
     secureHandler('draft', (draft) => {
@@ -983,15 +1025,22 @@ app
         throw new Error('请先等待工具任务完成，再恢复工作台备份。');
       if (localImports?.busy || localImports?.pending)
         throw new Error('请先完成或取消本地文件导入，再恢复工作台备份。');
+      if (agentService?.busy)
+        throw new Error('请先停止正在进行的 Agent 对话，再恢复工作台备份。');
       text(token);
       await flushRenderer();
       writable();
       if (tools.busy || marketplace.busy)
         throw new Error('请先等待工具任务完成，再恢复工作台备份。');
+      if (agentService?.busy)
+        throw new Error('请先停止正在进行的 Agent 对话，再恢复工作台备份。');
       restoring = true;
+      agentService?.abortAll('正在恢复工作台备份。');
+      await agentService?.index.whenIdle();
       try {
         const result = await backups.restore(token);
         marketplace.reset();
+        agentService?.resetForGeneration();
         localImports?.clear();
         await tools.dispose();
         window?.webContents.send('data-restored', store.generation);
@@ -1078,6 +1127,7 @@ app
           submenu: [
             { label: '新增任务', accelerator: 'CmdOrCtrl+N', click: () => send('new') },
             { label: '搜索任务', accelerator: 'CmdOrCtrl+K', click: () => send('search') },
+            { label: '切换工作台 Agent', accelerator: 'CmdOrCtrl+Shift+A', click: () => send('agent') },
             { type: 'separator' },
             { role: 'close' },
           ],
@@ -1130,6 +1180,7 @@ app.on('window-all-closed', () => {
   if (process.platform !== 'darwin') app.quit();
 });
 app.on('will-quit', () => {
+  agentService?.dispose();
   marketplace?.reset();
   localImports?.dispose();
   updates?.stop();

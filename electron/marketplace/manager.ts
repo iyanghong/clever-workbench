@@ -41,6 +41,7 @@ type Dependencies = {
   clipboard: SecretClipboard;
   guard: (generation: string) => void;
   backupBusy: () => boolean;
+  onToolUninstalled?: (id: string) => void;
 };
 type Register = (channel: string, handler: (...args: any[]) => unknown) => void;
 type PendingImport = {
@@ -56,9 +57,10 @@ export class ToolMarketplace {
   private acting = new Set<Promise<unknown>>();
   private changing = false;
   private pending?: PendingImport;
-  private readonly registry = new ActionRegistry();
-  private readonly broker: ActionBroker;
-  private readonly ui: ActionUI;
+  readonly registry = new ActionRegistry();
+  readonly broker: ActionBroker;
+  readonly ui: ActionUI;
+  readonly hostActions: HostActions;
   private epoch = 0;
   readonly repo: ToolRepository;
   readonly sources: ToolSources;
@@ -87,6 +89,7 @@ export class ToolMarketplace {
       this.ui,
       markdownParser(options.resources),
     );
+    this.hostActions = host;
     const runner = new ExternalRunner(this.repo, options.resources);
     this.broker = new ActionBroker({
       registry: this.registry,
@@ -156,6 +159,7 @@ export class ToolMarketplace {
     register('marketplace-uninstall', (id, hash) =>
       this.track(async (check) => {
         await this.repo.uninstall(id, hash, check);
+        this.options.onToolUninstalled?.(stringField(id, 64));
       }, true),
     );
     register('marketplace-install', (token, ids) =>

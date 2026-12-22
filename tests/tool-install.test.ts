@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { Sandbox } from '../electron/marketplace/sandbox';
-import { Store } from '../electron/store';
+import { Store, schemaVersion } from '../electron/store';
 import { toolFixture } from './tool-package-fixture';
 import { inspectToolPackage } from '../electron/marketplace/package';
 import { ToolRepository } from '../electron/marketplace/repository';
@@ -25,7 +25,7 @@ test('安装后按当前资料代次启动，升级检查失败时保留运行�
   const store = openStore(),
     tools = new ToolRepository(store);
   expect(tools.installed()).toEqual([]);
-  expect(store.db.prepare('PRAGMA user_version').get()?.user_version).toBe(14);
+  expect(store.db.prepare('PRAGMA user_version').get()?.user_version).toBe(schemaVersion);
   const original = await inspectToolPackage(await toolFixture());
   await tools.install(original);
   expect(tools.installed()).toMatchObject([

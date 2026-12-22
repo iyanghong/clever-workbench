@@ -79,6 +79,7 @@ React 页面与共享组件
 | `tools/<工具 ID>/`                                                              | 单个工具的清单、前后端契约、渲染页面及可选主进程控制器、worker 和偏好校验。                         |
 | `electron/tools/`                                                               | 工具公共注册、worker 生命周期及生成的主进程登记；具体工具实现放在根目录 `tools/`。                 |
 | `electron/marketplace/`、`src/marketplace-types.ts` | 包与索引校验、源访问、安装、沙箱、动作总线、偏好、凭据和备份接口。 |
+| `electron/agent/`、`src/agent-types.ts`、`src/features/agent/` | 工作台 Agent 共享内核（多协议模型服务、Agent 授权策略、独立代次会话与混合知识索引、编排循环、内嵌审批与右侧对话面板）。 |
 | `marketplace/`、`scripts/marketplace.mjs` | 可独立分发的广场目录、样例工具、索引与产物构建检查。 |
 | `electron/update*.ts`、`scripts/macos-update-helper.sh`                         | 版本发现、受控传输、包校验、安装事务和恢复记录。                                                     |
 | `tests/`、`tests/e2e/`、`scripts/verify-*.mjs`                                  | 单元／业务边界测试、Electron 桌面回归和安装包专项验证。                                              |
@@ -150,6 +151,7 @@ React 页面与共享组件
 - 工具页面和无头动作均运行在隔离的 Chromium 沙箱中。保持断网策略、按工具限制资源路径、主进程校验会话与资料代次。文件须由用户手选，偏好按工具隔离，安装升级保留内置 ID。
 - 工具互调、主体动作经动作总线检查参数、权限、调用链、超时和环路。主体读写分权，外部调用写入前由工作台显示调用链并确认。主体及文件、剪贴板等敏感权限沿全链检查。保护中的凭据永远不进入动作、快照或日志。Agent 另设授权策略。
 - 只在用户操作时拉取工具源。加密保存源 Token，跨域跳转移除授权。完整备份包含规范包、源配置、秘密和工具偏好，恢复时校验并重建运行目录。保留旧资料迁移和失败回退。
+- **工作台 Agent 与云端模型边界**：遵循 [ADR 0019](docs/adr/0019-conversational-agent-architecture.md)。Agent 仅通过动作总线调用已授权动作，不穿透沙箱做子工具内部钩子；`host:ledger:detail` 与外部工具 `host:ledger:read` 隔离，受保护凭据永不暴露；模型服务与 Vault 加密 API Key 随主库进入完整加密备份，对话会话与混合知识索引独立存于当前资料代次目录（`agent-local.sqlite`）不进备份且切代次自动隔离。台账文件导入仍严守 [ADR 0017](docs/adr/0017-reviewed-local-model-imports-without-source-retention.md)。
 - 修改广场样例后执行 `npm run marketplace:build` 与 `npm run marketplace:check` 并同步索引与包。修改工具框架同时核对生成器、接入文档、实际 Electron 协议和安装包中的导出资源。
 
 新样式优先复用语义变量和共享控件，模块特有规则限定作用范围；修改公共选择器时检查其他模块。引入新依赖前核查现有能力、安装包体积、离线运行和跨平台打包影响。
