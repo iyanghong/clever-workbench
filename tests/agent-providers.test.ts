@@ -5,7 +5,12 @@ import path from 'node:path';
 import http from 'node:http';
 import { Store, schemaVersion } from '../electron/store';
 import { Vault, validateVault } from '../electron/vault';
-import { ModelProviderStore, streamProviderChat } from '../electron/agent/providers';
+import {
+  embedProviderTexts,
+  ModelProviderStore,
+  streamProviderChat,
+  type EmbedCompatibilityMode,
+} from '../electron/agent/providers';
 
 const cleanup: Array<() => void> = [];
 afterEach(() => {
@@ -383,4 +388,176 @@ test('支持 OpenAI Responses API、真实流式中止、302 重定向拒绝、�
   expect(vault.modelProviderKey(p.id)).toBe('sk-remote-ollama');
   expect(vault.agentSecret('embedding-custom')).toBe('sk-embed-disable-master');
   expect(() => validateVault(store.db)).not.toThrow();
+});
+
+test('Embedding 支持火山方舟多模态端点自动回退、显式 /embeddings/multimodal、单条降级与脱敏 HTTP 400 诊断', async () => {
+  // 1. Volcengine Ark doubao-embedding-vision: /embeddings returns 400 -> auto-fallback to /embeddings/multimodal
+  const seenUrls: string[] = [];
+  const seenPayloads: any[] = [];
+  let detectedMode: EmbedCompatibilityMode | undefined;
+  const multimodalVecs = await embedProviderTexts(
+    {
+      protocol: 'openai-compatible',
+      baseUrl: 'https://ark.cn-beijing.volces.com/api/coding/v3',
+      apiKey: 'ark-secret-1234',
+      model: 'doubao-embedding-vision',
+      texts: ['文本一', '文本二', '文本三'],
+      signal: new AbortController().signal,
+      onModeDetected: (m) => {
+        detectedMode = m;
+      },
+    },
+    async (url, init) => {
+      const u = String(url);
+      const body = JSON.parse(String(init?.body ?? '{}'));
+      seenUrls.push(u);
+      seenPayloads.push(body);
+      if (u.endsWith('/embeddings')) {
+        return new Response(
+          JSON.stringify({
+            error: {
+              code: 'InvalidParameter',
+              message: 'the requested model doubao-embedding-vision does not support this api.',
+            },
+          }),
+          { status: 400, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (u.endsWith('/embeddings/multimodal')) {
+        expect(Array.isArray(body.input)).toBe(true);
+        expect(body.input[0]).toMatchObject({ type: 'text' });
+        const idx = body.input[0].text === '文本一' ? 1 : body.input[0].text === '文本二' ? 2 : 3;
+        return new Response(
+          JSON.stringify({
+            data: { object: 'embedding', embedding: [idx, idx * 10] },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      return new Response('not found', { status: 404 });
+    },
+  );
+  expect(detectedMode).toBe('multimodal-path');
+  expect(seenUrls[0]).toBe('https://ark.cn-beijing.volces.com/api/coding/v3/embeddings');
+  expect(seenUrls.slice(1)).toEqual([
+    'https://ark.cn-beijing.volces.com/api/coding/v3/embeddings/multimodal',
+    'https://ark.cn-beijing.volces.com/api/coding/v3/embeddings/multimodal',
+    'https://ark.cn-beijing.volces.com/api/coding/v3/embeddings/multimodal',
+  ]);
+  expect(multimodalVecs.map((v) => Array.from(v))).toEqual([
+    [1, 10],
+    [2, 20],
+    [3, 30],
+  ]);
+
+  // 2. Subsequent call with modeHint skips failed /embeddings probe directly
+  const hintedUrls: string[] = [];
+  await embedProviderTexts(
+    {
+      protocol: 'openai-compatible',
+      baseUrl: 'https://ark.cn-beijing.volces.com/api/coding/v3',
+      apiKey: 'ark-secret-1234',
+      model: 'doubao-embedding-vision',
+      texts: ['后续批次'],
+      signal: new AbortController().signal,
+      modeHint: detectedMode,
+    },
+    async (url) => {
+      hintedUrls.push(String(url));
+      return new Response(JSON.stringify({ data: { embedding: [0.5, 0.5] } }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    },
+  );
+  expect(hintedUrls).toEqual([
+    'https://ark.cn-beijing.volces.com/api/coding/v3/embeddings/multimodal',
+  ]);
+
+  // 3. Explicit /embeddings/multimodal URL is NOT mangled into /embeddings/multimodal/embeddings
+  const explicitUrls: string[] = [];
+  const explicitRes = await embedProviderTexts(
+    {
+      protocol: 'openai-compatible',
+      baseUrl: 'https://ark.cn-beijing.volces.com/api/v3/embeddings/multimodal',
+      apiKey: 'ark-secret-1234',
+      model: 'doubao-embedding-vision-251215',
+      texts: ['显式多模态地址'],
+      signal: new AbortController().signal,
+    },
+    async (url) => {
+      explicitUrls.push(String(url));
+      return new Response(JSON.stringify({ data: { embedding: [0.25, 0.75] } }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    },
+  );
+  expect(explicitUrls).toEqual(['https://ark.cn-beijing.volces.com/api/v3/embeddings/multimodal']);
+  expect(Array.from(explicitRes[0])).toEqual([0.25, 0.75]);
+
+  // 4. Batch-size 400 falls back to single-string input on /embeddings preserving order
+  let singleMode: EmbedCompatibilityMode | undefined;
+  const singleVecs = await embedProviderTexts(
+    {
+      protocol: 'openai-compatible',
+      baseUrl: 'https://embed.example.invalid/v1',
+      apiKey: 'sk-batch-limit',
+      model: 'custom-text-embed',
+      texts: ['A', 'B'],
+      signal: new AbortController().signal,
+      onModeDetected: (m) => {
+        singleMode = m;
+      },
+    },
+    async (_url, init) => {
+      const body = JSON.parse(String(init?.body ?? '{}'));
+      if (Array.isArray(body.input)) {
+        return new Response(
+          JSON.stringify({ error: { code: 'InvalidParameter', message: 'batch not allowed' } }),
+          { status: 400, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      const val = body.input === 'A' ? 1 : 2;
+      return new Response(JSON.stringify({ data: [{ index: 0, embedding: [val, 0] }] }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    },
+  );
+  expect(singleMode).toBe('single-string');
+  expect(singleVecs.map((v) => Array.from(v))).toEqual([
+    [1, 0],
+    [2, 0],
+  ]);
+
+  // 5. All fallbacks failing surfaces sanitized HTTP 400 diagnostic while scrubbing API key
+  try {
+    await embedProviderTexts(
+      {
+        protocol: 'openai-compatible',
+        baseUrl: 'https://embed.example.invalid/v1',
+        apiKey: 'sk-super-secret-embed-key',
+        model: 'bad-model',
+        texts: ['测试'],
+        signal: new AbortController().signal,
+      },
+      async () =>
+        new Response(
+          JSON.stringify({
+            error: {
+              code: 'ModelNotFound',
+              message: 'model bad-model rejected for sk-super-secret-embed-key',
+            },
+          }),
+          { status: 400, headers: { 'Content-Type': 'application/json' } },
+        ),
+    );
+    throw new Error('should have thrown');
+  } catch (err) {
+    const msg = String(err);
+    expect(msg).toContain('HTTP 400');
+    expect(msg).toContain('ModelNotFound');
+    expect(msg).not.toContain('sk-super-secret-embed-key');
+  }
 });

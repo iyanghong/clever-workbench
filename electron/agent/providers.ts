@@ -53,6 +53,12 @@ export type StreamChatResult = {
   finishReason: string;
 };
 
+export type EmbedCompatibilityMode =
+  | 'standard'
+  | 'single-string'
+  | 'multimodal-path'
+  | 'multimodal-body';
+
 export type EmbedRequest = {
   protocol: 'openai-compatible' | 'ollama';
   baseUrl: string;
@@ -60,6 +66,8 @@ export type EmbedRequest = {
   model: string;
   texts: string[];
   signal: AbortSignal;
+  modeHint?: EmbedCompatibilityMode;
+  onModeDetected?: (mode: EmbedCompatibilityMode) => void;
 };
 
 export function isLoopbackUrl(raw: string): boolean {
@@ -119,11 +127,72 @@ function parseJsonObject(text: string): Record<string, unknown> {
   }
 }
 
-function safeNetworkError(status?: number, aborted?: boolean): Error {
+function safeNetworkError(status?: number, aborted?: boolean, detail?: string): Error {
   if (aborted) return new Error('模型请求已中止或超时。');
-  if (status !== undefined)
-    return new Error(`模型服务返回 HTTP ${status}，请检查接口地址、模型名称与 API Key。`);
+  if (status !== undefined) {
+    const suffix = detail ? `（${detail}）` : '';
+    return new Error(`模型服务返回 HTTP ${status}${suffix}，请检查接口地址、模型名称与 API Key。`);
+  }
   return new Error('无法连接模型服务，请检查接口地址、网络状态或是否发生非法重定向。');
+}
+
+function sanitizeErrorDetail(raw: string, apiKey?: string): string {
+  let clean = raw.replace(/[\r\n\t\x00-\x1f\x7f]+/g, ' ').replace(/\s+/g, ' ').trim();
+  if (apiKey && apiKey.length >= 4) {
+    clean = clean.split(apiKey).join('[REDACTED]');
+  }
+  clean = clean
+    .replace(/\bsk-[A-Za-z0-9_-]{6,}\b/g, '[REDACTED]')
+    .replace(/\bBearer\s+[A-Za-z0-9._-]{6,}/gi, 'Bearer [REDACTED]')
+    .replace(/\b(api[_-]?key|token|secret)\s*[:=]\s*\S+/gi, '$1=[REDACTED]');
+  return clean.slice(0, 180);
+}
+
+async function readSafeHttpError(
+  response: Response,
+  apiKey?: string,
+): Promise<{ error: Error; status: number; detail: string }> {
+  const status = response.status;
+  const contentType = response.headers.get('content-type') ?? '';
+  // Never read or echo raw bodies for auth failures or non-JSON responses.
+  if (status === 401 || status === 403 || !contentType.includes('application/json')) {
+    await response.body?.cancel();
+    return { error: safeNetworkError(status), status, detail: '' };
+  }
+  let raw = '';
+  try {
+    if (response.body) {
+      const reader = response.body.getReader();
+      const decoder = new TextDecoder('utf-8');
+      let total = 0;
+      try {
+        while (total < 8192) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          total += value.byteLength;
+          raw += decoder.decode(value, { stream: true });
+        }
+        raw += decoder.decode();
+      } finally {
+        await reader.cancel().catch(() => {});
+        reader.releaseLock();
+      }
+    }
+  } catch {
+    return { error: safeNetworkError(status), status, detail: '' };
+  }
+  let detail = '';
+  try {
+    const parsed = JSON.parse(raw);
+    const errObj = parsed?.error && typeof parsed.error === 'object' ? parsed.error : parsed;
+    const code = typeof errObj?.code === 'string' ? errObj.code.trim() : '';
+    const msg = typeof errObj?.message === 'string' ? errObj.message.trim() : '';
+    const combined = code && msg ? `${code}: ${msg}` : msg || code;
+    if (combined) detail = sanitizeErrorDetail(combined, apiKey);
+  } catch {
+    detail = '';
+  }
+  return { error: safeNetworkError(status, false, detail), status, detail };
 }
 
 async function readStreamLines(
@@ -355,8 +424,8 @@ export async function streamProviderChat(
       throw safeNetworkError(undefined, signal.aborted);
     }
     if (!response.ok) {
-      await response.body?.cancel();
-      throw safeNetworkError(response.status);
+      const err = await readSafeHttpError(response, req.apiKey);
+      throw err.error;
     }
     const contentType = response.headers.get('content-type') ?? '';
     if (isResponsesApi) {
@@ -538,8 +607,8 @@ export async function streamProviderChat(
       throw safeNetworkError(undefined, signal.aborted);
     }
     if (!response.ok) {
-      await response.body?.cancel();
-      throw safeNetworkError(response.status);
+      const err = await readSafeHttpError(response, req.apiKey);
+      throw err.error;
     }
     const contentType = response.headers.get('content-type') ?? '';
     if (contentType.includes('application/json') && !contentType.includes('text/event-stream')) {
@@ -692,8 +761,8 @@ export async function streamProviderChat(
     throw safeNetworkError(undefined, signal.aborted);
   }
   if (!response.ok) {
-    await response.body?.cancel();
-    throw safeNetworkError(response.status);
+    const err = await readSafeHttpError(response, req.apiKey);
+    throw err.error;
   }
   let content = '';
   let finishReason = 'stop';
@@ -733,63 +802,25 @@ export async function streamProviderChat(
   return { content, toolCalls, finishReason };
 }
 
-export async function embedProviderTexts(
-  req: EmbedRequest,
-  send: typeof fetch = fetch,
-): Promise<Float32Array[]> {
-  if (!req.texts.length) return [];
-  const baseUrl = validateProviderUrl(req.baseUrl);
-  const signal = AbortSignal.any([req.signal, AbortSignal.timeout(120_000)]);
-  const endpoint =
-    req.protocol === 'ollama'
-      ? baseUrl.endsWith('/api/embed')
-        ? baseUrl
-        : `${baseUrl}/api/embed`
-      : baseUrl.endsWith('/embeddings')
-        ? baseUrl
-        : `${baseUrl}/embeddings`;
-  let response: Response;
-  try {
-    response = await send(endpoint, {
-      method: 'POST',
-      redirect: 'error',
-      credentials: 'omit',
-      signal,
-      headers: {
-        'Content-Type': 'application/json',
-        ...(req.protocol !== 'ollama' && req.apiKey
-          ? { Authorization: `Bearer ${req.apiKey}` }
-          : {}),
-      },
-      body: JSON.stringify({ model: req.model, input: req.texts }),
-    });
-  } catch {
-    throw safeNetworkError(undefined, signal.aborted);
+function extractEmbeddingVectors(
+  parsed: any,
+  protocol: 'openai-compatible' | 'ollama',
+  expectedCount: number,
+): Float32Array[] {
+  let rawVectors: unknown[] = [];
+  if (protocol === 'ollama') {
+    if (Array.isArray(parsed?.embeddings)) rawVectors = parsed.embeddings;
+  } else if (Array.isArray(parsed?.data)) {
+    rawVectors = [...parsed.data]
+      .sort((a: any, b: any) => Number(a?.index ?? 0) - Number(b?.index ?? 0))
+      .map((item: any) => item?.embedding);
+  } else if (Array.isArray(parsed?.data?.embedding)) {
+    rawVectors = [parsed.data.embedding];
+  } else if (Array.isArray(parsed?.embedding)) {
+    rawVectors = [parsed.embedding];
   }
-  if (!response.ok) {
-    await response.body?.cancel();
-    throw safeNetworkError(response.status);
-  }
-  const text = await response.text();
-  if (Buffer.byteLength(text) > MAX_EMBED_BYTES) throw new Error('向量服务响应超过安全体积限制。');
-  let parsed: any;
-  try {
-    parsed = JSON.parse(text);
-  } catch {
-    throw new Error('向量服务返回无效 JSON 响应。');
-  }
-  const rawVectors: number[][] =
-    req.protocol === 'ollama'
-      ? Array.isArray(parsed?.embeddings)
-        ? parsed.embeddings
-        : []
-      : Array.isArray(parsed?.data)
-        ? [...parsed.data]
-            .sort((a: any, b: any) => Number(a.index ?? 0) - Number(b.index ?? 0))
-            .map((item: any) => item.embedding)
-        : [];
   if (
-    rawVectors.length !== req.texts.length ||
+    rawVectors.length !== expectedCount ||
     rawVectors.some(
       (v) =>
         !Array.isArray(v) ||
@@ -797,9 +828,182 @@ export async function embedProviderTexts(
         v.length > 8192 ||
         v.some((n) => typeof n !== 'number' || !Number.isFinite(n)),
     )
-  )
+  ) {
     throw new Error('向量服务返回的向量数量或维度无效。');
-  return rawVectors.map((vec) => Float32Array.from(vec));
+  }
+  return rawVectors.map((vec) => Float32Array.from(vec as number[]));
+}
+
+async function runWithConcurrency<T, R>(
+  items: T[],
+  limit: number,
+  signal: AbortSignal,
+  worker: (item: T, index: number) => Promise<R>,
+): Promise<R[]> {
+  const results = new Array<R>(items.length);
+  let nextIndex = 0;
+  let failure: unknown = null;
+  const runners = Array.from({ length: Math.min(limit, items.length) }, async () => {
+    while (failure === null) {
+      if (signal.aborted) {
+        failure = safeNetworkError(undefined, true);
+        return;
+      }
+      const idx = nextIndex++;
+      if (idx >= items.length) return;
+      try {
+        results[idx] = await worker(items[idx], idx);
+      } catch (err) {
+        failure = err;
+        return;
+      }
+    }
+  });
+  await Promise.all(runners);
+  if (failure !== null) throw failure;
+  return results;
+}
+
+export async function embedProviderTexts(
+  req: EmbedRequest,
+  send: typeof fetch = fetch,
+): Promise<Float32Array[]> {
+  if (!req.texts.length) return [];
+  const baseUrl = validateProviderUrl(req.baseUrl);
+  const signal = AbortSignal.any([req.signal, AbortSignal.timeout(120_000)]);
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    ...(req.protocol !== 'ollama' && req.apiKey ? { Authorization: `Bearer ${req.apiKey}` } : {}),
+  };
+
+  const postEmbed = async (url: string, body: unknown, expectedCount: number) => {
+    let response: Response;
+    try {
+      response = await send(url, {
+        method: 'POST',
+        redirect: 'error',
+        credentials: 'omit',
+        signal,
+        headers,
+        body: JSON.stringify(body),
+      });
+    } catch {
+      throw safeNetworkError(undefined, signal.aborted);
+    }
+    if (!response.ok) {
+      return { ok: false as const, ...(await readSafeHttpError(response, req.apiKey)) };
+    }
+    const text = await response.text();
+    if (Buffer.byteLength(text) > MAX_EMBED_BYTES) throw new Error('向量服务响应超过安全体积限制。');
+    let parsed: any;
+    try {
+      parsed = JSON.parse(text);
+    } catch {
+      throw new Error('向量服务返回无效 JSON 响应。');
+    }
+    return {
+      ok: true as const,
+      vectors: extractEmbeddingVectors(parsed, req.protocol, expectedCount),
+    };
+  };
+
+  if (req.protocol === 'ollama') {
+    const endpoint = baseUrl.endsWith('/api/embed') ? baseUrl : `${baseUrl}/api/embed`;
+    const res = await postEmbed(endpoint, { model: req.model, input: req.texts }, req.texts.length);
+    if (!res.ok) throw res.error;
+    return res.vectors;
+  }
+
+  const normalizedTexts = req.texts.map((t) => (t.trim() ? t : ' '));
+  const explicitMultimodal = baseUrl.endsWith('/embeddings/multimodal');
+  const standardEndpoint = explicitMultimodal
+    ? baseUrl.slice(0, -'/multimodal'.length)
+    : baseUrl.endsWith('/embeddings')
+      ? baseUrl
+      : `${baseUrl}/embeddings`;
+  const multimodalEndpoint = explicitMultimodal ? baseUrl : `${standardEndpoint}/multimodal`;
+
+  const embedSingle = async (
+    mode: Exclude<EmbedCompatibilityMode, 'standard'>,
+    item: string,
+  ) => {
+    if (mode === 'multimodal-path') {
+      return postEmbed(
+        multimodalEndpoint,
+        { model: req.model, input: [{ type: 'text', text: item }] },
+        1,
+      );
+    }
+    if (mode === 'multimodal-body') {
+      return postEmbed(
+        standardEndpoint,
+        { model: req.model, input: [{ type: 'text', text: item }] },
+        1,
+      );
+    }
+    return postEmbed(standardEndpoint, { model: req.model, input: item }, 1);
+  };
+
+  const embedAllSingleMode = async (
+    mode: Exclude<EmbedCompatibilityMode, 'standard'>,
+    firstVector?: Float32Array,
+  ): Promise<Float32Array[]> => {
+    const startIdx = firstVector ? 1 : 0;
+    const rest = normalizedTexts.slice(startIdx);
+    const restVectors = rest.length
+      ? await runWithConcurrency(rest, 4, signal, async (item) => {
+          const r = await embedSingle(mode, item);
+          if (!r.ok) throw r.error;
+          return r.vectors[0];
+        })
+      : [];
+    return firstVector ? [firstVector, ...restVectors] : restVectors;
+  };
+
+  if (explicitMultimodal) {
+    req.onModeDetected?.('multimodal-path');
+    return embedAllSingleMode('multimodal-path');
+  }
+
+  if (req.modeHint && req.modeHint !== 'standard') {
+    return embedAllSingleMode(req.modeHint);
+  }
+
+  // Default: standard OpenAI-compatible batch /embeddings request.
+  const primary = await postEmbed(
+    standardEndpoint,
+    { model: req.model, input: normalizedTexts },
+    normalizedTexts.length,
+  );
+  if (primary.ok) {
+    req.onModeDetected?.('standard');
+    return primary.vectors;
+  }
+
+  // Only attempt same-host protocol/batch compatibility fallbacks on 400/404/422.
+  if (![400, 404, 422].includes(primary.status)) {
+    throw primary.error;
+  }
+
+  const looksMultimodal =
+    /vision|multimodal/i.test(req.model) ||
+    /does not support|multimodal|vision|invalid.*input|not support/i.test(primary.detail);
+  const candidates: Array<Exclude<EmbedCompatibilityMode, 'standard'>> = looksMultimodal
+    ? ['multimodal-path', 'multimodal-body', 'single-string']
+    : ['single-string', 'multimodal-path', 'multimodal-body'];
+
+  for (const candidate of candidates) {
+    const probe = await embedSingle(candidate, normalizedTexts[0]);
+    if (probe.ok) {
+      req.onModeDetected?.(candidate);
+      return embedAllSingleMode(candidate, probe.vectors[0]);
+    }
+    if (probe.status === 401 || probe.status === 403) {
+      throw probe.error;
+    }
+  }
+
+  throw primary.error;
 }
 
 function rowToProvider(row: Record<string, unknown>): ModelProvider {

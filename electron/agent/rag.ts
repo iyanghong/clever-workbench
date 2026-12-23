@@ -7,7 +7,7 @@ import type { GuidanceCatalog } from '../../src/guidance/types';
 import type { Store } from '../store';
 import type { AgentLocalDb, StoredChunk } from './local-db';
 import type { AgentPolicyStore } from './policy';
-import { embedProviderTexts } from './providers';
+import { embedProviderTexts, type EmbedCompatibilityMode } from './providers';
 import {
   buildAllChunks,
   rankHybridResults,
@@ -15,7 +15,7 @@ import {
   type IndexSourceItem,
 } from './rag-core';
 
-const EMBED_BATCH_SIZE = 24;
+const EMBED_BATCH_SIZE = 10;
 const DEBOUNCE_MS = 1200;
 
 export class KnowledgeIndex {
@@ -28,6 +28,7 @@ export class KnowledgeIndex {
   private debounceTimer: ReturnType<typeof setTimeout> | null = null;
   private activePromise: Promise<void> | null = null;
   private activeTestController: AbortController | null = null;
+  private detectedEmbedMode: { sig: string; mode: EmbedCompatibilityMode } | null = null;
 
   constructor(
     private store: Store,
@@ -369,8 +370,13 @@ export class KnowledgeIndex {
                 baseUrl: embedCfg.baseUrl,
                 apiKey: embedCfg.apiKey,
                 model: embedCfg.model,
-                texts: batch.map((c) => `${c.title}\n${c.section}\n${c.content}`.trim()),
+                texts: batch.map((c) => `${c.title}\n${c.section}\n${c.content}`.trim() || c.title || ' '),
                 signal: controller.signal,
+                modeHint:
+                  this.detectedEmbedMode?.sig === sig ? this.detectedEmbedMode.mode : undefined,
+                onModeDetected: (mode) => {
+                  this.detectedEmbedMode = { sig, mode };
+                },
               },
               this.send,
             );
@@ -481,6 +487,7 @@ export class KnowledgeIndex {
           );
         if (storedVectors.length) {
           try {
+            const sig = this.embeddingSignature(embedCfg);
             const [qVec] = await embedProviderTexts(
               {
                 protocol: embedCfg.protocol,
@@ -489,6 +496,11 @@ export class KnowledgeIndex {
                 model: embedCfg.model,
                 texts: [cleanQuery],
                 signal: options?.signal ?? AbortSignal.timeout(30_000),
+                modeHint:
+                  this.detectedEmbedMode?.sig === sig ? this.detectedEmbedMode.mode : undefined,
+                onModeDetected: (mode) => {
+                  this.detectedEmbedMode = { sig, mode };
+                },
               },
               this.send,
             );
