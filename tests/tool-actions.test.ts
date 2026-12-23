@@ -83,6 +83,12 @@ test('自动登记五组内置动作，计算与各工具页面共用逻辑，�
     seconds: 123,
     runs: expect.any(Array),
   });
+  for (const nowInput of [{}, { input: '' }, { input: 'now' }, { input: 'NOW', cron: ' ' }]) {
+    expect(await call('time-cron.inspect', nowInput)).toMatchObject({
+      iso: expect.any(String),
+      seconds: expect.any(Number),
+    });
+  }
   await expect(call('config-diff.open', { left: 1 })).rejects.toThrow(/参数/);
   await expect(call('data-format.process', { operation: 'format' })).rejects.toThrow(/input/);
   await expect(call('data-format.process', { input: '{}', operation: 'exec' })).rejects.toThrow(

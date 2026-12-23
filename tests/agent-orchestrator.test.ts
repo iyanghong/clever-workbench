@@ -141,7 +141,7 @@ async function createHarness(options?: {
 }
 
 test('多轮流式对话、代次本机持久化、会话搜索/重命名/清理与云端外发告知拦截', async () => {
-  const { agent, dir } = await createHarness({
+  const { agent, dir, seenRequests } = await createHarness({
     scriptedBodies: [
       sseOpenAI([{ content: '第一句，' }, { content: '第二句。', finish: 'stop' }]),
     ],
@@ -169,6 +169,9 @@ test('多轮流式对话、代次本机持久化、会话搜索/重命名/清理
   expect(after.messages).toHaveLength(2);
   expect(after.messages[1].content).toBe('第一句，第二句。');
   expect(after.messages[1].status).toBe('completed');
+  const systemMsg = seenRequests[0]?.messages?.[0]?.content ?? '';
+  expect(systemMsg).toContain('当前本机时间：');
+  expect(systemMsg).toContain('当前月份 ');
 
   // Search, rename, delete, clear
   await agent.renameSession(session.id, '线上故障复盘');

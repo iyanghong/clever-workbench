@@ -4,10 +4,18 @@ export type Launch = { input?: string; cron?: string };
 export const actions = utilityActions(
   'inspect',
   '时间与 Cron',
-  '转换时间戳或日期，可同时按本地时区查看 Cron 接下来的五次执行时间。',
+  '转换时间戳或日期（留空或传 "now" 表示当前时间），可同时按本地时区查看 Cron 接下来的五次执行时间。',
   {
-    input: { ...text, maxLength: 128 },
-    cron: { ...text, maxLength: 512 },
+    input: {
+      ...text,
+      maxLength: 128,
+      description: '可选，时间戳或日期时间字符串；不传、留空或传 "now" 表示当前时间。',
+    },
+    cron: {
+      ...text,
+      maxLength: 512,
+      description: '可选，5 段 Cron 表达式（分 时 日 月 周）。',
+    },
   },
   [],
   object(
@@ -24,14 +32,19 @@ export const actions = utilityActions(
   ),
 );
 export default {
-  inspect: ({ input = String(Date.now()), cron }: Launch) => {
-    const date = formatDateInput(input);
-    return cron === undefined
+  inspect: ({ input, cron }: Launch) => {
+    const trimmed = input?.trim() ?? '';
+    const resolvedInput = !trimmed || trimmed.toLowerCase() === 'now' ? String(Date.now()) : input!;
+    const date = formatDateInput(resolvedInput);
+    const trimmedCron = cron?.trim();
+    return !trimmedCron
       ? date
       : {
           ...date,
-          description: describeCron(cron),
-          runs: nextCronRuns(cron, new Date(date.milliseconds)).map((run) => run.toISOString()),
+          description: describeCron(trimmedCron),
+          runs: nextCronRuns(trimmedCron, new Date(date.milliseconds)).map((run) =>
+            run.toISOString(),
+          ),
         };
   },
 };

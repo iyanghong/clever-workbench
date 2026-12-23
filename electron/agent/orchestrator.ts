@@ -304,6 +304,18 @@ export class AgentOrchestrator {
     });
   }
 
+  private formatLocalNow(now = new Date()): string {
+    const pad = (n: number) => String(n).padStart(2, '0');
+    const weekdays = ['星期日', '星期一', '星期二', '星期三', '星期四', '星期五', '星期六'];
+    const y = now.getFullYear();
+    const m = pad(now.getMonth() + 1);
+    const d = pad(now.getDate());
+    const hh = pad(now.getHours());
+    const mm = pad(now.getMinutes());
+    const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || 'local';
+    return `${y}-${m}-${d} ${hh}:${mm}（${weekdays[now.getDay()]}，当前月份 ${y}-${m}，时区 ${tz}）`;
+  }
+
   private buildSystemPrompt(
     allActions: ActionDescriptor[],
     adaptiveMode: boolean,
@@ -311,6 +323,7 @@ export class AgentOrchestrator {
   ): string {
     const lines = [
       '你是 Clever Workbench 的内置工作台 Agent，面向技术负责人提供检索、分析、工具调用与方案整理协助。',
+      `当前本机时间：${this.formatLocalNow()}。处理“今天、昨天、本周、这个月、上个月”等相对时间问题时直接以此为准，无需调用时间工具查询当前时间。`,
       '请严格遵守以下规则：',
       '1. 只能使用已授权的工作台动作读取普通资料或执行工具计算；绝不虚构系统地址、端口、文档内容或工具输出。',
       '2. 工作台严禁暴露受保护的密码、Token、私钥明文，仅可说明账号用途、用户名、备注与已保存凭据类型。',
