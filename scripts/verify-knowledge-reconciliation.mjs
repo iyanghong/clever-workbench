@@ -44,7 +44,7 @@ try {
     entryPoints: ['electron/store.ts'],
     platform: 'node',
     bundle: true,
-    external: ['electron', 'pdfjs-dist'],
+    external: ['electron', 'pdfjs-dist', 'pdfjs-dist/*'],
     outfile,
   });
   const { Store } = createRequire(import.meta.url)(outfile);

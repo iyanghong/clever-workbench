@@ -45,7 +45,7 @@ const knowledgeWorker = await build({
 });
 await writeKnowledgeNotices(officePreview, knowledgeWorker);
 for (const file of ['pdf.mjs', 'pdf.worker.mjs'])
-  await copyFile('node_modules/pdfjs-dist/build/' + file, 'dist-electron/' + file);
+  await copyFile('node_modules/pdfjs-dist/legacy/build/' + file, 'dist-electron/' + file);
 for (const dir of ['cmaps', 'standard_fonts', 'wasm', 'iccs']) {
   await cp('node_modules/pdfjs-dist/' + dir, 'dist-electron/pdf-assets/' + dir, {
     recursive: true,

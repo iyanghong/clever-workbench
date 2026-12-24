@@ -8,7 +8,9 @@ import type { ParsedSection } from '../../src/knowledge-types';
 
 export type ParseJob = { filename: string; extension: string; contentHash: string };
 async function pdf(bytes: Uint8Array, bundled?: string) {
-  const moduleName = bundled ? pathToFileURL(path.join(bundled, 'pdf.mjs')).href : 'pdfjs-dist';
+  const moduleName = bundled
+    ? pathToFileURL(path.join(bundled, 'pdf.mjs')).href
+    : 'pdfjs-dist/legacy/build/pdf.mjs';
   const pdfjs: typeof import('pdfjs-dist') = await import(moduleName);
   const resources = bundled
     ? path.join(bundled, 'pdf-assets')

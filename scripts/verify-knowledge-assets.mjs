@@ -30,7 +30,7 @@ for (const file of archives) {
     'dist-electron/guidance/features/knowledge-files.json',
     'dist/index.html',
   ];
-  const get = (name) => extractFile(archive, name);
+  const get = (name) => extractFile(archive, name.split('/').join(path.sep));
   const worker = entries.find((name) => /^dist\/assets\/pdf\.worker\.min-[^/]+\.mjs$/.test(name));
   const viewer = entries.find((name) => /^dist\/assets\/PdfPreview-[^/]+\.js$/.test(name));
   assert(worker && viewer, '缺少渲染端 PDF 预览或对应的本机 Worker。');
