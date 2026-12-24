@@ -502,6 +502,7 @@ test('Git 提交关键字模糊筛选、单列分页、跨页批量选择与仅�
     await expect(rows.first().locator('.tool-commit-excerpt')).toContainText('加密备份');
     await expect(rows.first().locator('.tool-commit-excerpt mark')).toHaveText('加密备份');
     await rows.first().getByRole('checkbox').check();
+    await expect(page.getByRole('heading', { name: '将打包 1 个文件', exact: true })).toBeVisible();
     await idle(page);
 
     // 3. Re-filter by SHA prefix, verify cross-filter retention & "仅看已选" view
@@ -516,6 +517,7 @@ test('Git 提交关键字模糊筛选、单列分页、跨页批量选择与仅�
       '已选 1 项（其中 1 项不在当前筛选结果内）',
     );
     await rows.first().getByRole('checkbox').check();
+    await expect(page.getByRole('heading', { name: '将打包 2 个文件', exact: true })).toBeVisible();
     await idle(page);
 
     await page.getByRole('button', { name: '仅看已选', exact: true }).click();

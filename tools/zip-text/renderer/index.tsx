@@ -99,13 +99,16 @@ function renderHighlighted(segments: HighlightSegment[]) {
 
 export default function ZipTextPage({ registerFlush }: ToolPageProps) {
   const [draft, setDraft] = useState<Draft>(() => remembered ?? initial());
+  const draftRef = useRef<Draft>(draft);
+  draftRef.current = draft;
   const [state, setState] = useState<ZipState | null>(null),
     stateRef = useRef<ZipState | null>(null);
   const [error, setError] = useState(''),
     [sending, setSending] = useState(false);
   const sendingRef = useRef(false),
     pasteTarget = useRef<HTMLDivElement>(null),
-    stateSeqRef = useRef(0);
+    stateSeqRef = useRef(0),
+    previewTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [password, setPassword] = useState(''),
     [confirm, setConfirm] = useState('');
   const [visibleParts, setVisibleParts] = useState(200);
@@ -119,11 +122,12 @@ export default function ZipTextPage({ registerFlush }: ToolPageProps) {
     ? ''
     : draft.outputDir || (draft.mode === 'restore' ? draft.source : '');
   const pasteShortcut = window.desktop.platform === 'darwin' ? '⌘V' : 'Ctrl+V';
-  const update = (patch: Partial<Draft>) =>
-    setDraft((current) => {
-      remembered = { ...current, ...patch };
-      return remembered;
-    });
+  const update = (patch: Partial<Draft>) => {
+    const next = { ...draftRef.current, ...patch };
+    draftRef.current = next;
+    remembered = next;
+    setDraft(next);
+  };
   const receive = (next: ZipState) => {
     stateRef.current = next;
     setState(next);
@@ -141,6 +145,7 @@ export default function ZipTextPage({ registerFlush }: ToolPageProps) {
         receive(next);
         if (!remembered) {
           remembered = { ...initial(), ...next.settings };
+          draftRef.current = remembered;
           setDraft(remembered);
         }
       } catch (cause) {
@@ -256,11 +261,20 @@ export default function ZipTextPage({ registerFlush }: ToolPageProps) {
   const selectedKey = selectionKey(draft.selected);
   useEffect(() => {
     if (draft.mode !== 'git' || !draft.selected.length || stateRef.current?.busy) return;
-    const timer = setTimeout(
-      () => void send({ type: 'git.preview', source: draft.source, commits: draft.selected }),
-      180,
-    );
-    return () => clearTimeout(timer);
+    const timer = setTimeout(() => {
+      previewTimerRef.current = null;
+      if (stateRef.current?.busy || sendingRef.current) return;
+      void send({
+        type: 'git.preview',
+        source: draftRef.current.source,
+        commits: draftRef.current.selected,
+      });
+    }, 180);
+    previewTimerRef.current = timer;
+    return () => {
+      clearTimeout(timer);
+      if (previewTimerRef.current === timer) previewTimerRef.current = null;
+    };
   }, [selectedKey, draft.source, draft.mode]);
   useEffect(() => {
     setRestoreOutputPreview('');
@@ -342,22 +356,47 @@ export default function ZipTextPage({ registerFlush }: ToolPageProps) {
   const allCurrentPageSelected =
     displayedCommits.length > 0 && displayedCommits.every((commit) => selectedSet.has(commit.sha));
 
-  function applyCommitFilter() {
-    if (!draft.source || !draft.branch) return;
-    void send({
-      type: 'git.commits',
-      filter: {
-        source: draft.source,
-        branch: draft.branch,
-        author: draft.author,
-        keyword: draft.keyword,
-        start: draft.start,
-        end: draft.end,
-        recentHours: draft.recentHours,
-      } satisfies GitFilter,
-      pageSize: commitPageSize,
-      selected: draft.selected,
-    });
+  function applyCommitFilter(override?: Partial<Pick<Draft, 'author' | 'keyword'>>) {
+    if (previewTimerRef.current) {
+      clearTimeout(previewTimerRef.current);
+      previewTimerRef.current = null;
+    }
+    if (override) update(override);
+    const current = draftRef.current;
+    if (!current.source || !current.branch) return;
+    const dispatch = () => {
+      const latest = draftRef.current;
+      void send({
+        type: 'git.commits',
+        filter: {
+          source: latest.source,
+          branch: latest.branch,
+          author: latest.author,
+          keyword: latest.keyword,
+          start: latest.start,
+          end: latest.end,
+          recentHours: latest.recentHours,
+        } satisfies GitFilter,
+        pageSize: stateRef.current?.commitPageSize ?? DEFAULT_GIT_COMMIT_PAGE_SIZE,
+        selected: latest.selected,
+      });
+    };
+    if (sendingRef.current || (stateRef.current?.busy && stateRef.current.operation === 'git.preview')) {
+      const waitUntilReady = async () => {
+        for (let i = 0; i < 40; i++) {
+          await new Promise((r) => setTimeout(r, 50));
+          const latestState = await window.desktop.tools.state('zip-text').catch(() => null);
+          if (latestState) receive(latestState);
+          if (!sendingRef.current && !latestState?.busy) {
+            dispatch();
+            return;
+          }
+        }
+      };
+      void waitUntilReady();
+      return;
+    }
+    dispatch();
   }
   function updateSelection(nextSelected: string[], options?: { exitSelectedOnly?: boolean }) {
     const unique = [...new Set(nextSelected)];
@@ -587,7 +626,7 @@ export default function ZipTextPage({ registerFlush }: ToolPageProps) {
                             value={draft.author}
                             placeholder="姓名或邮箱，支持部分匹配"
                             onChange={(e) => update({ author: e.target.value })}
-                            onPressEnter={applyCommitFilter}
+                            onPressEnter={(e) => applyCommitFilter({ author: e.currentTarget.value })}
                           />
                         </div>
                         <div className="tool-field">
@@ -598,7 +637,9 @@ export default function ZipTextPage({ registerFlush }: ToolPageProps) {
                             value={draft.keyword}
                             placeholder="标题、正文或哈希，空格分隔多词"
                             onChange={(e) => update({ keyword: e.target.value })}
-                            onPressEnter={applyCommitFilter}
+                            onPressEnter={(e) =>
+                              applyCommitFilter({ keyword: e.currentTarget.value })
+                            }
                           />
                         </div>
                       </div>
@@ -650,7 +691,7 @@ export default function ZipTextPage({ registerFlush }: ToolPageProps) {
                         htmlType="button"
                         type="default"
                         className="secondary-button"
-                        onClick={applyCommitFilter}
+                        onClick={() => applyCommitFilter()}
                       >
                         应用筛选
                       </Button>

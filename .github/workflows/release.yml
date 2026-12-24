@@ -145,7 +145,7 @@ jobs:
           path: test-results/
   publish:
     needs: [build-macos, build-windows]
-    runs-on: macos-latest
+    runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
       contents: write
