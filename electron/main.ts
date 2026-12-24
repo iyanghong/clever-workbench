@@ -294,6 +294,84 @@ async function checkAutomaticBackup(flush: boolean) {
     window?.webContents.send('settings-changed', store.settings());
   }
 }
+function requestWindowClose() {
+  if (installation?.busy || updateFrozen) return;
+  if (closePending) return;
+  closePending = true;
+  void (async () => {
+    let closeStep = 'cancelActions';
+    const watchdog = setTimeout(() => {
+      console.error('[window-close] slow step:', closeStep);
+    }, 8000);
+    watchdog.unref?.();
+    try {
+      await marketplace.cancelActions();
+      closeStep = 'agentIndexIdle';
+      agentService?.abortAll('窗口正在关闭。');
+      await agentService?.index.whenIdle();
+      if (tools.busy || marketplace.busy)
+        throw new Error('工具任务尚未完成，请等待完成后再退出。');
+      if (localImports?.busy)
+        throw new Error('本地模型任务尚未完成，请等待或在“文件导入”中取消后再退出。');
+      if (restoring || rotatingProtection)
+        throw new Error('资料保护操作正在进行，请完成后再关闭窗口。');
+      closeStep = 'backupsIdle1';
+      await backups.whenIdle();
+      closeStep = 'flushRenderer';
+      await flushRenderer();
+      if (restoring || rotatingProtection)
+        throw new Error('资料保护操作正在进行，请完成后再关闭窗口。');
+      closeStep = 'backupsIdle2';
+      await backups.whenIdle();
+      if (localImports?.pending)
+        throw new Error('文件导入尚未确认，请在台账的“文件导入”中完成或放弃本次内容。');
+      vault?.lock();
+      closeStep = 'clipboardClear';
+      await secretClipboard?.clearOwned();
+      closeStep = 'exportFilesIdle';
+      await exportFiles.whenIdle();
+      if (tools.busy || marketplace.busy)
+        throw new Error('工具任务尚未完成，请等待完成后再退出。');
+      closeStep = 'toolsDispose';
+      localImports?.dispose();
+      await tools.dispose();
+      closeStep = 'guidanceIdle';
+      await guidanceDevice?.whenIdle();
+      // Finish stopping knowledge/index worker threads and closing SQLite before exiting.
+      if (quitting || process.platform !== 'darwin') {
+        closeStep = 'knowledgeStop';
+        await store?.knowledge.stopBackground();
+        closeStep = 'agentFinalIdle';
+        agentService?.abortAll('应用正在退出。');
+        await agentService?.index.whenIdle();
+        allowClose = true;
+        clearTimeout(watchdog);
+        if (window && !window.isDestroyed()) window.destroy();
+        cleanupOnExit();
+        setTimeout(() => process.exit(0), 500);
+        app.exit(0);
+      } else {
+        allowClose = true;
+        clearTimeout(watchdog);
+        window?.close();
+      }
+    } catch (e) {
+      clearTimeout(watchdog);
+      quitting = false;
+      console.error('[window-close]', e instanceof Error ? e.message : String(e));
+      if (window && !window.isDestroyed()) {
+        await dialog.showMessageBox(window, {
+          type: 'warning',
+          message: e instanceof Error ? e.message : String(e),
+          buttons: ['返回应用'],
+        });
+      }
+    } finally {
+      clearTimeout(watchdog);
+      closePending = false;
+    }
+  })();
+}
 function createWindow() {
   const mac = process.platform === 'darwin';
   window = new BrowserWindow({
@@ -348,80 +426,7 @@ function createWindow() {
   window.on('close', (event) => {
     if (allowClose) return;
     event.preventDefault();
-    if (installation?.busy || updateFrozen) return;
-    if (closePending) return;
-    closePending = true;
-    void (async () => {
-      let closeStep = 'cancelActions';
-      const watchdog = setTimeout(() => {
-        console.error('[window-close] slow step:', closeStep);
-      }, 8000);
-      watchdog.unref?.();
-      try {
-        await marketplace.cancelActions();
-        closeStep = 'agentIndexIdle';
-        agentService?.abortAll('窗口正在关闭。');
-        await agentService?.index.whenIdle();
-        if (tools.busy || marketplace.busy)
-          throw new Error('工具任务尚未完成，请等待完成后再退出。');
-        if (localImports?.busy)
-          throw new Error('本地模型任务尚未完成，请等待或在“文件导入”中取消后再退出。');
-        if (restoring || rotatingProtection)
-          throw new Error('资料保护操作正在进行，请完成后再关闭窗口。');
-        closeStep = 'backupsIdle1';
-        await backups.whenIdle();
-        closeStep = 'flushRenderer';
-        await flushRenderer();
-        if (restoring || rotatingProtection)
-          throw new Error('资料保护操作正在进行，请完成后再关闭窗口。');
-        closeStep = 'backupsIdle2';
-        await backups.whenIdle();
-        if (localImports?.pending)
-          throw new Error('文件导入尚未确认，请在台账的“文件导入”中完成或放弃本次内容。');
-        vault?.lock();
-        closeStep = 'exportFilesIdle';
-        await exportFiles.whenIdle();
-        if (tools.busy || marketplace.busy)
-          throw new Error('工具任务尚未完成，请等待完成后再退出。');
-        closeStep = 'toolsDispose';
-        localImports?.dispose();
-        await tools.dispose();
-        closeStep = 'guidanceIdle';
-        await guidanceDevice?.whenIdle();
-        // Finish stopping knowledge/index worker threads and closing SQLite before exiting,
-        // avoiding macOS AppKit/Chromium app.quit() teardown hangs after all cleanup has succeeded.
-        if (quitting || process.platform !== 'darwin') {
-          closeStep = 'knowledgeStop';
-          await store?.knowledge.stopBackground();
-          closeStep = 'agentFinalIdle';
-          agentService?.abortAll('应用正在退出。');
-          await agentService?.index.whenIdle();
-          allowClose = true;
-          clearTimeout(watchdog);
-          if (window && !window.isDestroyed()) window.destroy();
-          cleanupOnExit();
-          app.exit(0);
-        } else {
-          allowClose = true;
-          clearTimeout(watchdog);
-          window?.close();
-        }
-      } catch (e) {
-        clearTimeout(watchdog);
-        quitting = false;
-        console.error('[window-close]', e instanceof Error ? e.message : String(e));
-        if (window && !window.isDestroyed()) {
-          await dialog.showMessageBox(window, {
-            type: 'warning',
-            message: e instanceof Error ? e.message : String(e),
-            buttons: ['返回应用'],
-          });
-        }
-      } finally {
-        clearTimeout(watchdog);
-        closePending = false;
-      }
-    })();
+    requestWindowClose();
   });
   window.on('closed', () => {
     agentService?.abortAll('窗口已关闭。');
@@ -1296,6 +1301,13 @@ app
   });
 app.on('before-quit', () => {
   quitting = true;
+  // If macOS AppKit ever drops windowShouldClose during terminate, run the same guarded close.
+  if (window && !window.isDestroyed() && !allowClose && !closePending) {
+    setTimeout(() => {
+      if (quitting && window && !window.isDestroyed() && !allowClose && !closePending)
+        requestWindowClose();
+    }, 200).unref();
+  }
 });
 app.on('window-all-closed', () => {
   if (process.platform !== 'darwin') app.quit();
