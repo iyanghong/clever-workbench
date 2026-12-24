@@ -84,7 +84,7 @@ function fakeLocalGitHub(f: Awaited<ReturnType<typeof fixture>>, failure = false
     repo(route: string, options?: any): any {
       if (options?.method === 'POST') {
         posts.push(route);
-        if (route.endsWith('/rerun')) {
+        if (route.endsWith('/rerun-failed-jobs')) {
           attempt++;
           failure = false;
         }
@@ -449,7 +449,7 @@ test('a failed workflow can resume the same remote version without another versi
       'published',
     );
     expect(g(f.root, '--git-dir', f.remote, 'rev-parse', 'master')).toBe(prepared);
-    expect(github.posts).toEqual(['/actions/runs/42/rerun']);
+    expect(github.posts).toEqual(['/actions/runs/42/rerun-failed-jobs']);
   } finally {
     await f.cleanup();
   }

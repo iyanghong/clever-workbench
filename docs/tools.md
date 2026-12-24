@@ -271,7 +271,7 @@ npm run marketplace:check
 npm run typecheck
 npm test -- tests/tool-*.test.ts
 npm run build
-npm run test:e2e -- tests/e2e/marketplace*.spec.ts
+npm run test:e2e -- tests/e2e/tools-and-marketplace.spec.ts
 ```
 
 工具广场的开发态与 macOS 安装版验证、包体积对比和未验证范围见[工具广场实施记录](../.scratch/tool-marketplace/implementation.md)。
@@ -281,7 +281,7 @@ npm run test:e2e -- tests/e2e/marketplace*.spec.ts
 ```sh
 npm test -- tests/tool-registry.test.ts tests/productivity-tools.test.ts tests/zip-tools.test.ts tests/home.test.ts tests/restore.test.ts
 npm run build
-npm run test:e2e -- tests/e2e/productivity-tools.spec.ts tests/e2e/tools.spec.ts tests/e2e/home.spec.ts
+npm run test:e2e -- tests/e2e/tools-and-marketplace.spec.ts tests/e2e/workbench-shell.spec.ts
 ```
 
 双向互通需要在测试环境提供原项目和带 `cryptography` 的 Python。下面的路径应替换为实际位置；这些依赖不进入工作台运行环境。

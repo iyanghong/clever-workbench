@@ -18,11 +18,12 @@ concurrency:
   group: release-${{ github.repository }}
   cancel-in-progress: false
 jobs:
-  build-macos:
-    runs-on: macos-latest
-    timeout-minutes: 55
+  unit-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
     env:
       RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+      ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
     steps:
       - name: Validate requested tag
         run: '[[ "$RELEASE_TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]'
@@ -35,13 +36,41 @@ jobs:
         with:
           node-version: '24'
           cache: npm
+      - run: npm ci
       - name: Verify stable tag matches application version
         run: node scripts/prepare-release.mjs "$RELEASE_TAG" --check-version
       - name: Report operation guidance warnings
-        run: node scripts/check-operation-guidance.mjs --release-tag "$RELEASE_TAG" --github --output release/guidance-check.json
+        run: npm run tools:generate && node scripts/check-operation-guidance.mjs --release-tag "$RELEASE_TAG" --github --output release/guidance-check.json
+      - run: npm run typecheck
+      - run: npm test
+      - uses: actions/upload-artifact@v4
+        with:
+          name: guidance-check
+          retention-days: 7
+          path: release/guidance-check.json
+  build-macos:
+    runs-on: macos-latest
+    timeout-minutes: 20
+    env:
+      RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+    steps:
+      - name: Validate requested tag
+        run: '[[ "$RELEASE_TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]'
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref_name }}
+          fetch-depth: 1
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+      - name: Verify stable tag matches application version
+        run: node scripts/prepare-release.mjs "$RELEASE_TAG" --check-version
       - run: npm ci
       - run: npm run setup:electron
-      - run: npm test
+      - name: Run macOS native unit tests
+        run: npm test -- tests/analysis-models.test.ts tests/electron-test-isolation.test.ts tests/local-ollama-network.test.ts tests/vault-mac-unlock.test.ts
       - run: npm run build
       - name: Build matching ZIP and DMG
         run: npx electron-builder --mac --arm64 --publish never
@@ -60,12 +89,6 @@ jobs:
           ditto -x -k "$CWB_UPDATE_ZIP" release/installed
           codesign --verify --deep --strict 'release/installed/Clever Workbench.app'
           node scripts/verify-knowledge-assets.mjs 'release/installed/Clever Workbench.app/Contents/Resources/app.asar'
-          echo "CWB_TEST_EXECUTABLE=$GITHUB_WORKSPACE/release/installed/Clever Workbench.app/Contents/MacOS/Clever Workbench" >> "$GITHUB_ENV"
-      - name: Prepare installed Ollama runtime for desktop checks
-        if: ${{ github.event_name == 'workflow_dispatch' && inputs.install_ollama }}
-        run: brew install ollama && command -v ollama
-      - name: Test installed macOS application
-        run: npm run test:e2e:desktop -- --retries=2
       - uses: actions/upload-artifact@v4
         with:
           name: macos-release-assets
@@ -73,17 +96,9 @@ jobs:
           path: |
             release/Clever-Workbench-*-arm64.zip
             release/Clever-Workbench-*-arm64.dmg
-            release/guidance-check.json
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: macos-test-results
-          if-no-files-found: ignore
-          retention-days: 7
-          path: test-results/
   build-windows:
     runs-on: windows-2025
-    timeout-minutes: 35
+    timeout-minutes: 20
     env:
       RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
     steps:
@@ -96,7 +111,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ inputs.tag || github.ref_name }}
-          fetch-depth: 0
+          fetch-depth: 1
           persist-credentials: false
       - uses: actions/setup-node@v4
         with:
@@ -121,13 +136,8 @@ jobs:
           $executable = Join-Path $destination 'Clever Workbench.exe'
           if (!(Test-Path $executable)) { throw 'Installed executable is missing.' }
           node scripts/verify-knowledge-assets.mjs (Join-Path $destination 'resources\app.asar')
-          "CWB_TEST_EXECUTABLE=$executable" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
           Get-CimInstance Win32_OperatingSystem | Select-Object Caption,Version,OSArchitecture | ConvertTo-Json | Set-Content 'release/actual-windows.json'
           Get-AuthenticodeSignature $installer.FullName | Select-Object Status,StatusMessage | ConvertTo-Json | Set-Content 'release/windows-signature.json'
-      - name: Smoke test installed Windows application
-        run: npm run test:e2e:desktop -- tests/e2e/tools.spec.ts --retries=2
-        env:
-          CWB_TEST_NATIVE_MOUSE: '0'
       - uses: actions/upload-artifact@v4
         with:
           name: windows-release-assets
@@ -136,6 +146,87 @@ jobs:
             release/Clever-Workbench-*-x64.exe
             release/actual-windows.json
             release/windows-signature.json
+  verify-macos:
+    needs: [build-macos]
+    runs-on: macos-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
+    env:
+      RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+      ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref_name }}
+          fetch-depth: 1
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+      - run: npm ci
+      - uses: actions/download-artifact@v4
+        with:
+          name: macos-release-assets
+          path: release
+      - name: Unpack verified macOS application
+        run: |
+          version="${RELEASE_TAG#v}"
+          mkdir -p release/installed
+          ditto -x -k "release/Clever-Workbench-$version-arm64.zip" release/installed
+          codesign --verify --deep --strict 'release/installed/Clever Workbench.app'
+          echo "CWB_TEST_EXECUTABLE=$GITHUB_WORKSPACE/release/installed/Clever Workbench.app/Contents/MacOS/Clever Workbench" >> "$GITHUB_ENV"
+      - name: Prepare installed Ollama runtime for desktop checks
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.install_ollama }}
+        run: brew install ollama && command -v ollama
+      - name: Test installed macOS application (shard ${{ matrix.shard }}/3)
+        run: npm run test:e2e:desktop -- --shard=${{ matrix.shard }}/3 --retries=1
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: macos-test-results-shard-${{ matrix.shard }}
+          if-no-files-found: ignore
+          retention-days: 7
+          path: test-results/
+  verify-windows:
+    needs: [build-windows]
+    runs-on: windows-2025
+    timeout-minutes: 15
+    env:
+      RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+      ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
+      CWB_TEST_NATIVE_MOUSE: '0'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref_name }}
+          fetch-depth: 1
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+      - run: npm ci
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-release-assets
+          path: release
+      - name: Install Windows package
+        shell: pwsh
+        run: |
+          $version = $env:RELEASE_TAG.Substring(1)
+          $installer = Get-Item "release/Clever-Workbench-$version-x64.exe"
+          $destination = Join-Path $env:RUNNER_TEMP 'workbench-installed'
+          $process = Start-Process -FilePath $installer.FullName -ArgumentList '/S', "/D=$destination" -Wait -PassThru
+          if ($process.ExitCode -ne 0) { throw "Installer failed: $($process.ExitCode)" }
+          $executable = Join-Path $destination 'Clever Workbench.exe'
+          if (!(Test-Path $executable)) { throw 'Installed executable is missing.' }
+          "CWB_TEST_EXECUTABLE=$executable" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+      - name: Smoke test installed Windows application
+        run: npm run test:e2e:desktop -- tests/e2e/workbench-shell.spec.ts tests/e2e/ledger-workspace.spec.ts tests/e2e/knowledge-notes.spec.ts tests/e2e/tools-and-marketplace.spec.ts --grep "@smoke" --retries=1
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -144,7 +235,7 @@ jobs:
           retention-days: 7
           path: test-results/
   publish:
-    needs: [build-macos, build-windows]
+    needs: [unit-tests, build-macos, build-windows, verify-macos, verify-windows]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -163,6 +254,10 @@ jobs:
         with:
           node-version: '24'
           cache: npm
+      - uses: actions/download-artifact@v4
+        with:
+          name: guidance-check
+          path: release
       - uses: actions/download-artifact@v4
         with:
           name: macos-release-assets

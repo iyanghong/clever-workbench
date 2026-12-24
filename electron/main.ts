@@ -346,10 +346,21 @@ function requestWindowClose() {
         await agentService?.index.whenIdle();
         allowClose = true;
         clearTimeout(watchdog);
-        if (window && !window.isDestroyed()) window.destroy();
+        if (window && !window.isDestroyed()) {
+          window.webContents.session.flushStorageData();
+          await Promise.race([
+            window.webContents.session.cookies.flushStore().catch(() => {}),
+            new Promise<void>((resolve) => setTimeout(resolve, 1000)),
+          ]);
+          await new Promise<void>((resolve) => setTimeout(resolve, 100));
+          window.hide();
+        }
         cleanupOnExit();
-        setTimeout(() => process.exit(0), 500);
-        app.exit(0);
+        // Electron overrides process.exit() with app.exit(), which stops libuv before Chromium/AppKit teardown and can hang after screenshot/image work; reallyExit(0) exits cleanly once SQLite, DOMStorage, and workers are closed.
+        const reallyExit = (process as NodeJS.Process & { reallyExit?: (code?: number) => never })
+          .reallyExit;
+        if (reallyExit) reallyExit(0);
+        else app.exit(0);
       } else {
         allowClose = true;
         clearTimeout(watchdog);

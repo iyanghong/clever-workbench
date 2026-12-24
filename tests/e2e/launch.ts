@@ -1,8 +1,30 @@
 import { _electron } from '@playwright/test';
 import { assertTestEnvironment } from '../../scripts/e2e/environment';
-import { realpathSync, statSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+
+const packageVersion: string = JSON.parse(
+  readFileSync(path.resolve(import.meta.dirname, '../../package.json'), 'utf8'),
+).version;
+
+function preAcknowledgeGuidance(dataDir: string) {
+  const guidanceDir = path.join(dataDir, 'guidance');
+  const stateFile = path.join(guidanceDir, 'state.json');
+  if (existsSync(stateFile)) return;
+  mkdirSync(guidanceDir, { recursive: true });
+  writeFileSync(
+    stateFile,
+    JSON.stringify({
+      schemaVersion: 1,
+      firstVersion: packageVersion,
+      lastStartedVersion: packageVersion,
+      shownThrough: packageVersion,
+    }),
+    { mode: 0o600 },
+  );
+}
+
 // Run the same behavior checks against development output or an installed executable.
 export const electron = {
   async launch(options: NonNullable<Parameters<typeof _electron.launch>[0]>) {
@@ -37,6 +59,9 @@ export const electron = {
     const args = executablePath ? [] : [...(options.args ?? [])];
     if (mockKeychain && !args.includes('--use-mock-keychain')) args.unshift('--use-mock-keychain');
     if (executablePath) delete env.VITE_DEV_SERVER_URL;
+    if (env.CWB_TEST_KEEP_VERSION_GUIDANCE !== '1' && env.CLEVER_WORKBENCH_DATA_DIR) {
+      preAcknowledgeGuidance(env.CLEVER_WORKBENCH_DATA_DIR);
+    }
     const app = await _electron.launch({
       ...options,
       env,
@@ -47,7 +72,7 @@ export const electron = {
       const text = chunk.toString();
       if (text.includes('[window-close]')) process.stderr.write(text);
     });
-    if (env.CWB_TEST_KEEP_VERSION_GUIDANCE !== '1') {
+    if (env.CWB_TEST_KEEP_VERSION_GUIDANCE !== '1' && !env.CLEVER_WORKBENCH_DATA_DIR) {
       try {
         const page = await app.firstWindow();
         const versions = await page.evaluate(() => window.desktop.guidanceVersions());

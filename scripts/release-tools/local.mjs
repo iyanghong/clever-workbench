@@ -335,10 +335,10 @@ export async function watchWorkflow(
             `云端发布未通过：${run.conclusion}。失败日志：${run.html_url}；修复或重试后重新运行脚本。`,
           );
         previousAttempt = run.run_attempt;
-        github.repo(`/actions/runs/${run.id}/rerun`, { method: 'POST' });
+        github.repo(`/actions/runs/${run.id}/rerun-failed-jobs`, { method: 'POST' });
         resume = false;
         rerunRequested = true;
-        log('已请求重试同一源码版本，等待新的运行尝试。');
+        log('已请求仅重试失败的云端阶段，等待新的运行尝试。');
       }
     } else if (resume) {
       github.repo(`/actions/workflows/${workflowFile}/dispatches`, {

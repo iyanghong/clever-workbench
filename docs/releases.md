@@ -73,7 +73,7 @@ CWB_UPDATE_ZIP="$PWD/release/Clever-Workbench-0.2.0-arm64.zip" npx vitest run te
 
 ## GitHub 发布
 
-推送正式版本 tag 会启动 `Publish stable Release`。工作流先校验 tag 与应用版本，并行执行 macOS（单元测试、打包、原生包校验及安装版桌面测试）与 Windows（生产构建、NSIS 静默安装、离线资源校验及工具桌面冒烟测试）。全部通过后合并产出并生成统一 `SHA256SUMS`，创建 Draft，上传 ZIP、DMG、EXE、SHA256SUMS，通过 Release 数字 ID 读取草稿，核对远程资产名称、大小和上传状态，最后发布为 latest。中途失败保留 Draft，客户端无法发现半成品。私有仓库发布后仍仅对有权限的用户可读。
+推送正式版本 tag 会启动 `Publish stable Release`（架构决策见 [ADR 0023](adr/0023-scenario-e2e-and-parallel-release-pipeline.md)）。工作流分三阶段并行执行：阶段 1 并行运行 `unit-tests`（Ubuntu 跨平台 Vitest 与操作指引检查）、`build-macos`（macOS 原生单测、打包 ZIP/DMG、原生签名/传输/asar 校验）与 `build-windows`（生产构建、NSIS 静默安装与离线资源校验）；阶段 2 直接复用已构建安装包，并行运行 `verify-macos`（3 个并行分片覆盖全部 11 个场景化安装版 E2E，`--retries=1`）与 `verify-windows`（安装版 `@smoke` 核心冒烟，覆盖工作台壳、台账、知识笔记与工具）；阶段 3 在 `publish` 合并双端产出并生成统一 `SHA256SUMS`，创建 Draft，上传 ZIP、DMG、EXE、SHA256SUMS，通过 Release 数字 ID 读取草稿，核对远程资产名称、大小和上传状态，最后发布为 latest。中途失败保留 Draft，客户端无法发现半成品；重新运行本地发布脚本恢复同一未完成版本时仅重试失败阶段（`rerun-failed-jobs`），不重复构建已通过的产物。私有仓库发布后仍仅对有权限的用户可读。
 
 对于尚未公开且原桌面用例依赖已安装 Ollama 的标签，可从 `master` 手动触发同一工作流，填写原标签并勾选安装 Ollama CLI。安装只发生在验证机上，安装包内容与全部测试仍取自指定标签。
 
@@ -81,7 +81,7 @@ CWB_UPDATE_ZIP="$PWD/release/Clever-Workbench-0.2.0-arm64.zip" npx vitest run te
 
 可先运行 `node scripts/verify-electron-update-github.mjs X.Y.Z`，其中版本必须是当前已发布的正式 latest；此命令从当前源码调用真实 Electron 网络和本机 Git 凭据，在独立临时目录完成私有资产下载、完整散列及原生包验证，不安装应用。它能预检新版下载器的真实网络路径，但不能冒充尚未公开目标版本的资产验收；新版本公开后再对其重跑。
 
-正式版公开后，在 GitHub Actions 的 Desktop package and runtime checks 中选择当前正式版 tag，填写旧正式版的 `upgrade_from`（如 `v0.1.41`）并手动运行。此模式只在独立的 macOS 测试机工作，先核对 latest、旧版 ZIP、清单摘要和签名，再用新版下载器和旧版应用临时副本分别验证真实下载及升级。实际替换结果以日志的 `observed`、`health` 和 `backupRestore` 为准，`manual` 表示仍需系统授权或人工处理。留空输入仍运行常规双平台安装回归。
+正式版公开后，在 GitHub Actions 的 Desktop package and runtime checks 中选择当前正式版 tag，填写旧正式版的 `upgrade_from`（如 `v0.1.41`）并手动运行。此模式只在独立的 macOS 测试机工作，先核对 latest、旧版 ZIP、清单摘要和签名，再用新版下载器和旧版应用临时副本分别验证真实下载及升级。实际替换结果以日志的 `observed`、`health` 和 `backupRestore` 为准，`manual` 表示仍需系统授权或人工处理。留空输入仅在 PR 或手动触发时运行常规双平台打包与分片安装回归，日常 `master` 推送不再自动抢占 macOS runner。
 
 工作流用 GitHub Actions 自带的短期 token 和 job 级 `contents: write` 权限；客户端不含任何发布令牌。源码版本提交来自维护者的本地 Git 账号，Actions 只构建和发布，不创建机器人源码提交。不覆盖已经公开的 Release。修正失败后重跑只允许更新尚未公开的 Draft；已经公开的版本应通过新版本号修复。只有维护者明确准备公开时才推送版本 tag。
 

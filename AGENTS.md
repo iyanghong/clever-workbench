@@ -173,7 +173,7 @@ React 页面与共享组件
 | 工具框架／新增工具          | 验证自动发现及格式错误，执行类型检查、相关 Vitest 和生产构建；有主进程或 worker 时运行实际 Electron 工具回归。   |
 | 发布／自动更新              | 按 [docs/releases.md](docs/releases.md) 验证版本、真实安装包、远程资产和所声明的更新环节，记录构建来源及平台限制。 |
 
-测试围绕可观察行为和模块边界，复用现有测试入口。回归应证明原问题出现、修改后消失；通过必要检查后，只在新增改动、失败或未消除的疑点需要时扩大验证。
+测试围绕可观察行为和模块边界，复用现有测试入口。Playwright E2E 按 11 个核心业务场景组织（见 [ADR 0023](docs/adr/0023-scenario-e2e-and-parallel-release-pipeline.md)）：`workbench-shell`、`ledger-workspace`、`ledger-import`、`tasks-and-review`、`knowledge-notes`、`knowledge-library`、`workbench-agent`、`tools-and-marketplace`、`vault-and-backup`、`guidance`、`update`。新增界面回归优先合入对应场景并通过 `sharedDesktopTests` 复用实例，仅重启持久化、凭据/钥匙串、备份恢复、更新与首次版本指引保留独立冷启；逐条操作指引内容核对由 Vitest 与 `check-operation-guidance.mjs` 守门。回归应证明原问题出现、修改后消失；通过必要检查后，只在新增改动、失败或未消除的疑点需要时扩大验证。
 
 本地桌面回归默认使用 `npm run test:e2e -- tests/e2e/目标.spec.ts`，在本机 Docker 的 Linux 虚拟桌面运行 Electron。窗口、输入、剪贴板、临时钥匙串和资料均留在容器内。Docker 不可用时继续可执行的无界面检查，并如实标注未验证范围，禁止自动改用前台应用或绕过启动保护。不要用脚本抢焦点、移动系统鼠标或改写用户剪贴板。
 

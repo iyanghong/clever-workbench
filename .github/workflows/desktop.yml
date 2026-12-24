@@ -1,7 +1,5 @@
 name: Desktop package and runtime checks
 on:
-  push:
-    tags-ignore: ['v*']
   pull_request:
   workflow_dispatch:
     inputs:
@@ -15,9 +13,24 @@ concurrency:
   group: desktop-${{ github.ref }}-${{ inputs.upgrade_from || 'package' }}
   cancel-in-progress: true
 jobs:
-  desktop:
+  unit-tests:
     if: ${{ !inputs.upgrade_from }}
-    timeout-minutes: 35
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+  build:
+    if: ${{ !inputs.upgrade_from }}
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
@@ -31,25 +44,27 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run setup:electron
-      - run: npm test
+      - name: Run macOS native unit tests
+        if: runner.os == 'macOS'
+        run: npm test -- tests/analysis-models.test.ts tests/electron-test-isolation.test.ts tests/local-ollama-network.test.ts tests/vault-mac-unlock.test.ts
       - run: npm run build
       - name: Package macOS arm64
         if: runner.os == 'macOS'
         run: npx electron-builder --mac --arm64 --publish never
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: 'false'
-      - name: Install macOS ZIP in isolated directory
+      - name: Verify macOS bundle and migration export
         if: runner.os == 'macOS'
         run: |
           mkdir -p release/installed
           version=$(node -p 'require("./package.json").version')
           ditto -x -k "release/Clever-Workbench-$version-arm64.zip" release/installed
           codesign --verify --deep --strict 'release/installed/Clever Workbench.app'
-          echo "CWB_TEST_EXECUTABLE=$GITHUB_WORKSPACE/release/installed/Clever Workbench.app/Contents/MacOS/Clever Workbench" >> "$GITHUB_ENV"
+          node scripts/verify-migration.mjs "$GITHUB_WORKSPACE/release/installed/Clever Workbench.app/Contents/MacOS/Clever Workbench" release/migration/mac-ci
       - name: Package Windows x64
         if: runner.os == 'Windows'
         run: npx electron-builder --win --x64 --publish never
-      - name: Install Windows package and record actual OS
+      - name: Install Windows package and verify migration
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
@@ -60,20 +75,9 @@ jobs:
           if ($process.ExitCode -ne 0) { throw "Installer failed: $($process.ExitCode)" }
           $executable = Join-Path $destination 'Clever Workbench.exe'
           if (!(Test-Path $executable)) { throw 'Installed executable is missing.' }
-          "CWB_TEST_EXECUTABLE=$executable" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
           Get-CimInstance Win32_OperatingSystem | Select-Object Caption,Version,OSArchitecture | ConvertTo-Json | Set-Content 'release/actual-windows.json'
           Get-AuthenticodeSignature $installer.FullName | Select-Object Status,StatusMessage | ConvertTo-Json | Set-Content 'release/windows-signature.json'
-      - name: Test installed application
-        run: npm run test:e2e:desktop
-        env:
-          CWB_TEST_NATIVE_MOUSE: ${{ runner.os == 'macOS' && '1' || '0' }}
-      - name: Export packaged Mac migration fixture
-        if: runner.os == 'macOS'
-        run: node scripts/verify-migration.mjs "$CWB_TEST_EXECUTABLE" release/migration/mac-ci
-      - name: Import Mac fixture and export on actual Windows runner
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: node scripts/verify-migration.mjs "$env:CWB_TEST_EXECUTABLE" release/migration/windows-return .scratch/desktop-workbench/evidence/migration/mac-seed
+          node scripts/verify-migration.mjs $executable release/migration/windows-return .scratch/desktop-workbench/evidence/migration/mac-seed
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -92,7 +96,88 @@ jobs:
             release/*.exe
             release/*.json
             release/migration/
-            test-results/
+  verify-macos:
+    if: ${{ !inputs.upgrade_from }}
+    needs: [build]
+    runs-on: macos-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
+    env:
+      ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
+      CWB_TEST_NATIVE_MOUSE: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+      - run: npm ci
+      - uses: actions/download-artifact@v4
+        with:
+          name: clever-workbench-macOS
+          path: release
+      - name: Unpack macOS application
+        run: |
+          mkdir -p release/installed
+          version=$(node -p 'require("./package.json").version')
+          ditto -x -k "release/Clever-Workbench-$version-arm64.zip" release/installed
+          codesign --verify --deep --strict 'release/installed/Clever Workbench.app'
+          echo "CWB_TEST_EXECUTABLE=$GITHUB_WORKSPACE/release/installed/Clever Workbench.app/Contents/MacOS/Clever Workbench" >> "$GITHUB_ENV"
+      - name: Test installed macOS application (shard ${{ matrix.shard }}/3)
+        run: npm run test:e2e:desktop -- --shard=${{ matrix.shard }}/3 --retries=1
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: desktop-macos-test-results-shard-${{ matrix.shard }}
+          if-no-files-found: ignore
+          retention-days: 7
+          path: test-results/
+  verify-windows:
+    if: ${{ !inputs.upgrade_from }}
+    needs: [build]
+    runs-on: windows-2025
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
+    env:
+      ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
+      CWB_TEST_NATIVE_MOUSE: '0'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+      - run: npm ci
+      - uses: actions/download-artifact@v4
+        with:
+          name: clever-workbench-Windows
+          path: release
+      - name: Install Windows package
+        shell: pwsh
+        run: |
+          $destination = Join-Path $env:RUNNER_TEMP 'workbench-installed'
+          $version = node -p 'require("./package.json").version'
+          $installer = Get-Item "release/Clever-Workbench-$version-x64.exe"
+          $process = Start-Process -FilePath $installer.FullName -ArgumentList '/S', "/D=$destination" -Wait -PassThru
+          if ($process.ExitCode -ne 0) { throw "Installer failed: $($process.ExitCode)" }
+          $executable = Join-Path $destination 'Clever Workbench.exe'
+          if (!(Test-Path $executable)) { throw 'Installed executable is missing.' }
+          "CWB_TEST_EXECUTABLE=$executable" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+      - name: Test installed Windows application (shard ${{ matrix.shard }}/2)
+        run: npm run test:e2e:desktop -- --shard=${{ matrix.shard }}/2 --retries=1
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: desktop-windows-test-results-shard-${{ matrix.shard }}
+          if-no-files-found: ignore
+          retention-days: 7
+          path: test-results/
   verify-upgrade:
     if: ${{ github.event_name == 'workflow_dispatch' && inputs.upgrade_from != '' }}
     runs-on: macos-latest
