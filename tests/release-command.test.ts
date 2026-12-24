@@ -768,6 +768,7 @@ async function cloudFixture() {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'release-cloud-'));
   await fs.writeFile(path.join(root, 'Clever-Workbench-0.1.5-arm64.zip'), 'zip-payload');
   await fs.writeFile(path.join(root, 'Clever-Workbench-0.1.5-arm64.dmg'), 'dmg-payload');
+  await fs.writeFile(path.join(root, 'Clever-Workbench-0.1.5-x64.exe'), 'exe-payload');
   await fs.writeFile(path.join(root, 'SHA256SUMS'), 'temporary');
   const assets = await core.localAssets('v0.1.5', root);
   const sums =
@@ -844,7 +845,7 @@ async function cloudFixture() {
   };
 }
 
-test('cloud publication verifies three assets and downloaded checksums before publishing latest', async () => {
+test('cloud publication verifies four assets and downloaded checksums before publishing latest', async () => {
   const f = await cloudFixture();
   try {
     const release = await cloud.publishMacRelease({
@@ -855,7 +856,8 @@ test('cloud publication verifies three assets and downloaded checksums before pu
     });
     expect(release.draft).toBe(false);
     expect(release.body).toContain('更新文档与功能');
-    expect(f.uploads).toHaveLength(3);
+    expect(release.body).toContain('Clever-Workbench-0.1.5-x64.exe');
+    expect(f.uploads).toHaveLength(4);
     expect(f.mutations.at(-1)).toBe('PATCH /releases/2');
     const receipt = JSON.parse(await fs.readFile(path.join(f.root, 'verification.json'), 'utf8'));
     expect(receipt.checksumsDownloadedAndMatched).toBe(true);
@@ -966,7 +968,7 @@ test('坏正文从版本准备到云端资产发布仅降级，来源错配不�
     });
     expect(published.body).toContain('暂未提供完整操作指引');
     expect(published.body).not.toContain('无新增操作：');
-    expect(assets.uploads).toHaveLength(3);
+    expect(assets.uploads).toHaveLength(4);
     const report = JSON.parse(
       await fs.readFile(path.join(assets.root, 'guidance-check.json'), 'utf8'),
     );

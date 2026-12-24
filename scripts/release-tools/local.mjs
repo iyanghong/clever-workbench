@@ -208,7 +208,7 @@ export async function prepareVersion(
     throw Error('版本提交包含非版本文件，停止推送。');
   const releaseSha = git(directory, ['rev-parse', 'HEAD']);
   git(directory, ['tag', '-a', tag, '--file', '-'], {
-    input: `发布 ${tag}：macOS 正式版本\n\n${releaseCommitMessage(meta)}`,
+    input: `发布 ${tag}：macOS 与 Windows 正式版本\n\n${releaseCommitMessage(meta)}`,
   });
   return { ...meta, releaseSha, guidance };
 }
@@ -422,7 +422,7 @@ export async function runRelease({
       return { status: 'no-changes' };
     }
     log(
-      `仓库：${github.repository}\n基准：${latest.tag_name}\n源码：${sourceSha}\n提交身份：${identity.name} <${identity.email}>\n平台：macOS arm64（ZIP、DMG、SHA256SUMS）`,
+      `仓库：${github.repository}\n基准：${latest.tag_name}\n源码：${sourceSha}\n提交身份：${identity.name} <${identity.email}>\n平台：macOS arm64（ZIP、DMG）+ Windows x64（EXE）+ SHA256SUMS`,
     );
     for (const commit of commits) log(`  ${commit.sha.slice(0, 7)} ${commit.subject}`);
     const occupied = git(snapshot, ['tag', '--list', 'v*']).split('\n').filter(Boolean);

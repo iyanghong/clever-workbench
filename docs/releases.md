@@ -1,6 +1,6 @@
 # 发布 Clever Workbench
 
-更新源固定为 `iyanghong/clever-workbench` 的正式 GitHub Releases，可保留仓库私有属性。客户端仅接受 `vX.Y.Z`，不接受 Draft、Prerelease 或任意仓库地址。macOS arm64 自动安装资产为 `Clever-Workbench-X.Y.Z-arm64.zip`，首次安装资产为同名 `.dmg`，两个资产的 SHA-256 写入 `SHA256SUMS`。
+更新源固定为 `iyanghong/clever-workbench` 的正式 GitHub Releases，可保留仓库私有属性。客户端仅接受 `vX.Y.Z`，不接受 Draft、Prerelease 或任意仓库地址。macOS arm64 自动安装资产为 `Clever-Workbench-X.Y.Z-arm64.zip`，首次安装资产为同名 `.dmg`，Windows x64 安装程序为 `Clever-Workbench-X.Y.Z-x64.exe`，三个资产的 SHA-256 一并写入 `SHA256SUMS`。
 
 私有仓库更新复用当前电脑 Git 凭据助手保存的 GitHub HTTPS 登录（macOS 通常保存在 Keychain）。每台电脑的账号都须能读取该仓库，浏览器登录本身不等于 Git 已保存凭据。应用不保存新令牌，也不将令牌放入安装包、更新记录或页面状态。若单独配置 fine-grained token，只需对该仓库授予 Contents 读取权限。凭据读取不可用时会尝试匿名检查；私有仓库将提示先配置本机 Git 登录。
 
@@ -24,7 +24,7 @@ Electron 的 `net.fetch` 在手动重定向时会报 `Redirect was cancelled`，
 
 维护者在 Finder 中双击仓库根目录的 **`发布新版本.command`**，终端会读取远端 `origin/master`，列出最新正式 Release 之后的全部提交（包含文档提交），建议新版本号，并展示本地 Git 提交身份。输入一次 `yes` 确认发布计划后，脚本在隔离目录准备版本提交、原子推送 master 和注释 tag，等待 GitHub Actions 完成验证并发布。
 
-本轮自动发布只生成 **macOS Apple Silicon ZIP、DMG 和 SHA256SUMS**。构建在 GitHub 的 macOS runner 上执行，维护者电脑不需要本地打包 Electron，也不需要安装 `gh`。
+自动发布并行生成 **macOS Apple Silicon ZIP、DMG，Windows x64 EXE，以及统一 SHA256SUMS**。构建在 GitHub 的 `macos-latest` 与 `windows-2025` runner 上执行，维护者电脑不需要本地打包 Electron，也不需要安装 `gh`。
 
 前提条件：
 
@@ -60,7 +60,7 @@ npm run setup:electron
 npm test
 npm run build
 npx electron-builder --mac --arm64 --publish never
-node scripts/prepare-release.mjs v0.2.0
+node scripts/prepare-release.mjs v0.2.0 --mac-only
 node scripts/verify-electron-update-transport.mjs "$PWD/release/Clever-Workbench-0.2.0-arm64.zip"
 CWB_UPDATE_ZIP="$PWD/release/Clever-Workbench-0.2.0-arm64.zip" npx vitest run tests/update-download.test.ts
 ```
@@ -73,7 +73,7 @@ CWB_UPDATE_ZIP="$PWD/release/Clever-Workbench-0.2.0-arm64.zip" npx vitest run te
 
 ## GitHub 发布
 
-推送正式版本 tag 会启动 `Publish stable macOS Release`。工作流先校验 tag 与应用版本，运行单元测试、打包、原生包校验及已安装应用桌面测试。全部通过后创建 Draft，上传 ZIP、DMG、SHA256SUMS，通过 Release 数字 ID 读取草稿，核对远程资产名称、大小和上传状态，最后发布为 latest。中途失败保留 Draft，客户端无法发现半成品。私有仓库发布后仍仅对有权限的用户可读。
+推送正式版本 tag 会启动 `Publish stable Release`。工作流先校验 tag 与应用版本，并行执行 macOS（单元测试、打包、原生包校验及安装版桌面测试）与 Windows（生产构建、NSIS 静默安装、离线资源校验及工具桌面冒烟测试）。全部通过后合并产出并生成统一 `SHA256SUMS`，创建 Draft，上传 ZIP、DMG、EXE、SHA256SUMS，通过 Release 数字 ID 读取草稿，核对远程资产名称、大小和上传状态，最后发布为 latest。中途失败保留 Draft，客户端无法发现半成品。私有仓库发布后仍仅对有权限的用户可读。
 
 对于尚未公开且原桌面用例依赖已安装 Ollama 的标签，可从 `master` 手动触发同一工作流，填写原标签并勾选安装 Ollama CLI。安装只发生在验证机上，安装包内容与全部测试仍取自指定标签。
 

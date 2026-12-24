@@ -111,7 +111,7 @@ export function releaseMetadata(message) {
 }
 
 export function releaseCommitMessage(meta) {
-  return `准备发布 ${meta.tag}\n\n基于远端 master 的已提交源码准备 macOS 正式版本。\n完整测试、打包与发布由 GitHub Actions 执行。\n\n${releaseMarker}${JSON.stringify(meta)}\n`;
+  return `准备发布 ${meta.tag}\n\n基于远端 master 的已提交源码准备 macOS 与 Windows 正式版本。\n完整测试、打包与发布由 GitHub Actions 执行。\n\n${releaseMarker}${JSON.stringify(meta)}\n`;
 }
 
 export function releaseNotes({
@@ -170,14 +170,15 @@ export function releaseNotes({
     '',
     '## 下载与校验',
     '',
-    `- macOS M 系列（arm64，macOS 13+）：\`Clever-Workbench-${tag.slice(1)}-arm64.dmg\` 用于首次安装，ZIP 用于应用内更新。`,
-    '- `SHA256SUMS` 包含 ZIP 和 DMG 的 SHA-256。',
-    '- 使用 ad-hoc 签名，未经 Apple 公证；系统授权与健康启动结果以实际运行验证为准。',
+    `- macOS M 系列（arm64，macOS 13+）：\`Clever-Workbench-${tag.slice(1)}-arm64.dmg\` 用于首次安装，\`Clever-Workbench-${tag.slice(1)}-arm64.zip\` 用于应用内更新。`,
+    `- Windows（x64）：\`Clever-Workbench-${tag.slice(1)}-x64.exe\` 用于安装与升级。`,
+    '- `SHA256SUMS` 包含 macOS ZIP、DMG 和 Windows EXE 的 SHA-256。',
+    '- macOS 使用 ad-hoc 签名，Windows 安装包未附加代码签名；系统授权与健康启动结果以实际运行验证为准。',
     '',
     '## 构建与验证',
     '',
     `发布源码：\`${releaseSha}\`；业务源码：\`${sourceSha}\`。`,
-    `GitHub Actions 完成单元测试、生产构建、真实 ZIP 校验、Electron 解压与传输验证、DMG 完整性校验，以及 macOS 安装版桌面回归后发布。[查看运行记录](${runUrl})。`,
+    `GitHub Actions 并行完成 macOS（单元测试、生产构建、真实 ZIP 校验、Electron 解压与传输验证、DMG 完整性校验及安装版桌面回归）与 Windows（生产构建、NSIS 静默安装、离线资源校验及工具桌面冒烟回归）后发布。[查看运行记录](${runUrl})。`,
     '远程资产大小、SHA-256 及下载回来的校验清单核对通过后才公开。构建回归不等于真实网络自动替换后的健康启动验收。',
     '',
   ].join('\n');
@@ -195,6 +196,7 @@ export async function localAssets(tag, directory = 'release') {
     [
       `Clever-Workbench-${tag.slice(1)}-arm64.zip`,
       `Clever-Workbench-${tag.slice(1)}-arm64.dmg`,
+      `Clever-Workbench-${tag.slice(1)}-x64.exe`,
       'SHA256SUMS',
     ].map(async (name) => {
       const filename = path.join(directory, name),

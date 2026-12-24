@@ -54,7 +54,7 @@ jobs:
         run: |
           $destination = Join-Path $env:RUNNER_TEMP 'workbench-installed'
           $version = node -p 'require("./package.json").version'
-          $installer = Get-Item "release/Clever Workbench Setup $version.exe"
+          $installer = Get-Item "release/Clever-Workbench-$version-x64.exe"
           $process = Start-Process -FilePath $installer.FullName -ArgumentList '/S', "/D=$destination" -Wait -PassThru
           if ($process.ExitCode -ne 0) { throw "Installer failed: $($process.ExitCode)" }
           $executable = Join-Path $destination 'Clever Workbench.exe'

@@ -7,9 +7,14 @@ if (!/^v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.test(tag ?? '') || tag !== `v
   throw Error('应用版本与 tag 不一致，或不是正式 vX.Y.Z 版本。');
 console.log(`Release ${tag}: version verified`);
 if (!process.argv.includes('--check-version')) {
+  const macOnly = process.argv.includes('--mac-only');
+  const names = [
+    `Clever-Workbench-${version}-arm64.zip`,
+    `Clever-Workbench-${version}-arm64.dmg`,
+    ...(macOnly ? [] : [`Clever-Workbench-${version}-x64.exe`]),
+  ];
   const sums = [];
-  for (const extension of ['zip', 'dmg']) {
-    const name = `Clever-Workbench-${version}-arm64.${extension}`;
+  for (const name of names) {
     const file = `release/${name}`;
     const stat = await fs.lstat(file);
     if (!stat.isFile() || stat.isSymbolicLink() || !stat.size || stat.size > 1024 ** 3)
@@ -19,5 +24,9 @@ if (!process.argv.includes('--check-version')) {
     sums.push(`${hash.digest('hex')}  ${name}`);
   }
   await fs.writeFile('release/SHA256SUMS', sums.join('\n') + '\n');
-  console.log('Release ZIP, DMG and SHA256SUMS ready');
+  console.log(
+    macOnly
+      ? 'Release macOS ZIP, DMG and SHA256SUMS ready'
+      : 'Release macOS ZIP, DMG, Windows EXE and SHA256SUMS ready',
+  );
 }

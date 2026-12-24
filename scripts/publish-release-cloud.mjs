@@ -105,7 +105,7 @@ export async function publishMacRelease({
     JSON.stringify(
       {
         ...context,
-        source: 'GitHub Actions macOS',
+        source: 'GitHub Actions macOS + Windows',
         assets: expected.map(({ name, size, digest }) => ({ name, size, digest })),
         checksumsDownloadedAndMatched: true,
       },

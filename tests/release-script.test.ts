@@ -15,6 +15,7 @@ test('upload verification requires matching sizes and GitHub SHA-256 digests', a
     for (const name of [
       'Clever-Workbench-0.2.0-arm64.zip',
       'Clever-Workbench-0.2.0-arm64.dmg',
+      'Clever-Workbench-0.2.0-x64.exe',
       'SHA256SUMS',
     ])
       await fs.writeFile(path.join(root, 'release', name), '123');
@@ -28,6 +29,7 @@ test('upload verification requires matching sizes and GitHub SHA-256 digests', a
         assets: [
           'Clever-Workbench-0.2.0-arm64.zip',
           'Clever-Workbench-0.2.0-arm64.dmg',
+          'Clever-Workbench-0.2.0-x64.exe',
           'SHA256SUMS',
         ].map((name) => ({
           name,
@@ -59,10 +61,17 @@ test('release preparation requires complete assets before producing checksums', 
     await expect(run(process.execPath, [script, 'v0.2.0'], { cwd: root })).rejects.toThrow();
     await expect(fs.access(path.join(root, 'release/SHA256SUMS'))).rejects.toThrow();
     await fs.writeFile(path.join(root, 'release/Clever-Workbench-0.2.0-arm64.dmg'), 'dmg');
+    await expect(run(process.execPath, [script, 'v0.2.0'], { cwd: root })).rejects.toThrow();
+    await run(process.execPath, [script, 'v0.2.0', '--mac-only'], { cwd: root });
+    const macSums = await fs.readFile(path.join(root, 'release/SHA256SUMS'), 'utf8');
+    expect(macSums).toMatch(
+      /^[a-f0-9]{64}  Clever-Workbench-0.2.0-arm64.zip\n[a-f0-9]{64}  Clever-Workbench-0.2.0-arm64.dmg\n$/,
+    );
+    await fs.writeFile(path.join(root, 'release/Clever-Workbench-0.2.0-x64.exe'), 'exe');
     await run(process.execPath, [script, 'v0.2.0'], { cwd: root });
     const sums = await fs.readFile(path.join(root, 'release/SHA256SUMS'), 'utf8');
     expect(sums).toMatch(
-      /^[a-f0-9]{64}  Clever-Workbench-0.2.0-arm64.zip\n[a-f0-9]{64}  Clever-Workbench-0.2.0-arm64.dmg\n$/,
+      /^[a-f0-9]{64}  Clever-Workbench-0.2.0-arm64.zip\n[a-f0-9]{64}  Clever-Workbench-0.2.0-arm64.dmg\n[a-f0-9]{64}  Clever-Workbench-0.2.0-x64.exe\n$/,
     );
   } finally {
     await fs.rm(root, { recursive: true, force: true });
