@@ -1,0 +1,179 @@
+{
+  "schemaVersion": 1,
+  "kind": "release",
+  "operationChange": "changed",
+  "summary": "“文档”升级为本地多格式知识库，支持按目录授权 Agent、预览与检索 Office 和 PDF；ZIP 文本归档的 Git 筛选新增关键字模糊筛选与单列分页选择；工具广场支持安装和离线分享工具。升级前请导出工作台备份，迁出后还要单独备份知识空间原件。",
+  "changes": [
+    {
+      "id": "knowledge-spaces",
+      "summary": "在“知识库”添加本地文件夹。首次打开旧资料时可选择迁出，Markdown 笔记及相对路径图片写入自选目录。PDF、Word、表格和演示文稿可在本机查找和预览。",
+      "guideIds": [
+        "knowledge-files"
+      ]
+    },
+    {
+      "id": "knowledge-control",
+      "summary": "新空间默认只在本机检索。在“设置 → 工作台 Agent”选择授权目录，查看有出处的回答或审批笔记修订。增强解析需要另行配置，扫描件可以按需处理。",
+      "guideIds": [
+        "knowledge-agent"
+      ]
+    },
+    {
+      "id": "knowledge-recovery",
+      "summary": "删除文件前先检查台账引用。删除成功后文件进入系统废纸篓。换机时请另行同步原件，再恢复 .cwb 并重新绑定本地目录。",
+      "guideIds": [
+        "recycle-documents",
+        "full-backup"
+      ]
+    },
+    {
+      "id": "marketplace-install",
+      "summary": "在“工具 → 工具广场”点击“刷新”，即可安装编解码与 JWT 解析、正则调试器。也可以在“管理源”中添加团队仓库。安装前请核对来源、版本和权限。",
+      "guideIds": [
+        "tool-marketplace"
+      ]
+    },
+    {
+      "id": "offline-tools",
+      "summary": "在“我的工具”中导入单包或合集，或从卡片菜单导出工具包。批量导出可一次分享多个工具。外部工具安装后离线运行，卸载会同时移除偏好和首页收藏。",
+      "guideIds": [
+        "tool-marketplace"
+      ]
+    },
+    {
+      "id": "tool-actions",
+      "summary": "可以把 JWT 的 Payload 直接交给数据格式助手，也能将正则匹配结果交给批量文本处理。工具申请创建任务或文档时，工作台会先展示调用方和准备写入的内容，请核对后再确认。",
+      "guideIds": [
+        "tool-marketplace"
+      ]
+    },
+    {
+      "id": "zip-git-commit-filter-pagination",
+      "summary": "在“工具 → ZIP 文本归档 → Git 筛选归档”中新增提交关键字模糊筛选（匹配提交标题、正文与哈希，支持空格分隔多词），并将提交选择改为单列分页列表，支持“全选本页”“全选全部筛选结果”“反选本页”和“仅看已选”复核。",
+      "guideIds": [
+        "zip-archive-git"
+      ]
+    },
+    {
+      "id": "portable-tool-backup",
+      "summary": "完整加密备份保留已安装的工具、偏好、收藏、工具源和加密凭据。工具分享包只包含程序。新版资料库升级到第 17 版，旧版无法直接打开升级后的资料。",
+      "guideIds": [
+        "full-backup"
+      ]
+    }
+  ],
+  "review": {
+    "status": "completed-with-gaps",
+    "reviewer": "Codex（隔离自动化核对）",
+    "checkedAt": "2026-12-24T02:35:57+08:00",
+    "source": "c2aa68514115de04ad526c44a87fb2a995555e5e + 本地知识库改动（未提交）",
+    "environment": "本次知识库在隔离临时资料、Docker Linux 虚拟桌面和本机回环服务中核对。工具广场的既有核对记录来自 42ffa73fed504db51045e740457c42b90637a1d5。",
+    "checks": [
+      {
+        "guideId": "tool-marketplace",
+        "stepIds": [
+          "browse",
+          "manage",
+          "install"
+        ],
+        "result": "passed",
+        "evidence": "通过工具源与安装模块匿名读取官方仓库的 master 分支，安装两份工具并逐字节核对安装包。隔离桌面覆盖源配置、索引缓存、安装和升级。"
+      },
+      {
+        "guideId": "tool-marketplace",
+        "stepIds": [
+          "actions",
+          "export",
+          "import",
+          "remove"
+        ],
+        "result": "passed",
+        "evidence": "隔离桌面验证工具互调、创建文档前的确认与取消、单包和合集导入导出、收藏与卸载清理。"
+      },
+      {
+        "guideId": "full-backup",
+        "stepIds": [
+          "start",
+          "choose-file",
+          "keep",
+          "verify-scope"
+        ],
+        "result": "passed",
+        "evidence": "在临时资料中验证独立备份密码、完整备份和恢复。新资料目录断网可用已安装工具，保留偏好、收藏和私有源配置。旧版资料与历史备份有迁移回归覆盖。"
+      },
+      {
+        "guideId": "knowledge-files",
+        "stepIds": [
+          "mount",
+          "migrate",
+          "preview",
+          "ledger"
+        ],
+        "result": "passed",
+        "evidence": "使用临时目录和 SQLite 旧资料验证添加空间、无损迁出与失败回滚。Electron 中验证多格式预览，替换系统打开回调模拟外部保存，再通过回环服务提取 CSV 并逐条校对保存。"
+      },
+      {
+        "guideId": "knowledge-files",
+        "stepIds": [
+          "rebind",
+          "export"
+        ],
+        "result": "passed",
+        "evidence": "恢复换机样例后重绑目录并核对引用和标签。验证资料包内原件字节、相对图片与失联文件返回检查或跳过。"
+      },
+      {
+        "guideId": "knowledge-agent",
+        "stepIds": [
+          "grant",
+          "review",
+          "ask",
+          "write"
+        ],
+        "result": "passed",
+        "evidence": "在 Electron 里授权目录，核对敏感拦截、四类位置跳转、确认前文件变化拒写、新建目标目录与单步撤销。"
+      },
+      {
+        "guideId": "knowledge-agent",
+        "stepIds": [
+          "service",
+          "enhance",
+          "automatic"
+        ],
+        "result": "passed",
+        "evidence": "本机回环验证 Docling、视觉模型逐页处理和另存 Markdown。注入模拟服务验证 MinerU、敏感文件门禁、自动处理与取消。"
+      },
+      {
+        "guideId": "recycle-documents",
+        "stepIds": [
+          "open",
+          "read",
+          "restore",
+          "purge"
+        ],
+        "result": "passed",
+        "evidence": "隔离真实目录验证掉线、对账、重新定位、引用保护及 Linux 系统废纸篓。"
+      },
+      {
+        "guideId": "zip-archive-git",
+        "stepIds": [
+          "repository",
+          "filter",
+          "select-preview",
+          "pack"
+        ],
+        "result": "passed",
+        "evidence": "在 Vitest 与 Docker Linux 隔离桌面中验证读取分支、提交关键字（标题/正文/哈希多词 AND）模糊筛选、单列分页、跨页批量选择、仅看已选复核、深浅主题、850px 窄窗布局及按当前磁盘文件归档还原。"
+      }
+    ],
+    "knownGaps": [
+      "未逐项人工核对第三方私有 Git 托管服务、企业凭据助手和系统授权对话框。",
+      "Windows x64 安装包（.exe）由 GitHub Actions 在 windows-2025 上构建并完成静默安装、资源校验与工具界面冒烟检查；应用内自动更新仍仅面向 macOS arm64，Windows 端请直接下载 .exe 手动安装升级。",
+      "从上一正式版经真实 GitHub 资产升级的结果须在发布后单独记录。",
+      "知识库未在 macOS 或 Windows 安装版中实测原生文件管理器、Office 或 WPS 编辑回写、系统授权及鼠标拖拽。未调用真实云端模型或生产解析服务。"
+    ]
+  },
+  "version": "0.1.43",
+  "tag": "v0.1.43",
+  "sourceSha": "941f82c7e621f529011d96f57e8af161bb386c59",
+  "publication": "pending"
+}

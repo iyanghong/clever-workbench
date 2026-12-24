@@ -82,5 +82,10 @@
   "version": "0.1.42",
   "tag": "v0.1.42",
   "sourceSha": "c1b1a074a5d52cdb021276f2e24169a5b4e315ea",
-  "publication": "pending"
+  "publication": "published",
+  "publicationEvidence": {
+    "releaseId": 489264382,
+    "publishedAt": "2026-12-19T16:50:13Z",
+    "releaseSha": "fd7d946e6e1d612e881d32b411f9340d7e8dce4c"
+  }
 }
