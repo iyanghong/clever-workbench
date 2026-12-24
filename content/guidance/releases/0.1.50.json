@@ -172,8 +172,8 @@
       "知识库未在 macOS 或 Windows 安装版中实测原生文件管理器、Office 或 WPS 编辑回写、系统授权及鼠标拖拽。未调用真实云端模型或生产解析服务。"
     ]
   },
-  "version": "0.1.49",
-  "tag": "v0.1.49",
-  "sourceSha": "81da8fde16112ddc98ef968884c352038dc48469",
+  "version": "0.1.50",
+  "tag": "v0.1.50",
+  "sourceSha": "f9331ea4889e1c97606e26602be258707a3ad416",
   "publication": "pending"
 }
