@@ -3,6 +3,7 @@ import { promisify } from 'node:util';
 import path from 'node:path';
 import fs from 'node:fs/promises';
 import { ordinaryPath, inspectFiles } from './zip-archive';
+import { buildBodySnippet, matchGitCommitKeyword, parseKeywordTerms } from '../git-keyword';
 import type { GitCommit, GitFilter, GitPreview } from '../contract';
 const execute = promisify(execFile);
 async function git(source: string, ...args: string[]) {
@@ -109,18 +110,19 @@ export async function gitCommits(filter: GitFilter) {
       '-z',
       '--no-color',
       '--no-decorate',
-      '--format=%H%x00%ct%x00%an%x00%ae%x00%s',
+      '--format=%H%x00%ct%x00%an%x00%ae%x00%s%x00%b',
       filter.branch,
       '--',
       scope,
     )
   ).split('\0');
   if (fields.at(-1) === '') fields.pop();
-  if (fields.length % 5) throw new Error('无法读取 Git 提交信息。');
+  if (fields.length % 6) throw new Error('无法读取 Git 提交信息。');
   const commits: GitCommit[] = [];
   const needle = filter.author.trim().toLocaleLowerCase();
-  for (let i = 0; i < fields.length; i += 5) {
-    const [sha, stamp, author, email, subject] = fields.slice(i, i + 5),
+  const keywordTerms = parseKeywordTerms(filter.keyword ?? '');
+  for (let i = 0; i < fields.length; i += 6) {
+    const [sha, stamp, author, email, subject, body] = fields.slice(i, i + 6),
       timestamp = Number(stamp);
     if (
       (first !== null && timestamp < first) ||
@@ -129,7 +131,21 @@ export async function gitCommits(filter: GitFilter) {
       !`${author} <${email}>`.toLocaleLowerCase().includes(needle)
     )
       continue;
-    commits.push({ sha, timestamp, author, email, subject });
+    const keywordMatch = matchGitCommitKeyword({ sha, subject, body }, keywordTerms);
+    if (!keywordMatch.matched) continue;
+    const bodySnippet = buildBodySnippet(
+      body,
+      keywordMatch.bodyMatchedTerms,
+      keywordMatch.bodyOnlyTerms,
+    );
+    commits.push({
+      sha,
+      timestamp,
+      author,
+      email,
+      subject,
+      ...(bodySnippet ? { bodySnippet } : {}),
+    });
   }
   return commits.sort((a, b) => b.timestamp - a.timestamp);
 }

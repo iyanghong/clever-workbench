@@ -409,3 +409,144 @@ test('Git 提交筛选预览并打包当前磁盘文件', async ({}, info) => {
     await fs.rm(root, { recursive: true, force: true });
   }
 });
+
+test('Git 提交关键字模糊筛选、单列分页、跨页批量选择与仅看已选', async ({}, info) => {
+  test.setTimeout(120000);
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'workbench-tools-git-pager-')),
+    source = path.join(root, 'repo');
+  await fs.mkdir(source);
+  const git = (...args: string[]) =>
+    execFileSync('git', ['-C', source, ...args], { encoding: 'utf8' }).trim();
+  git('init', '-b', 'main');
+  git('config', 'user.name', 'Pager Author');
+  git('config', 'user.email', 'pager@example.invalid');
+
+  const shas: string[] = [];
+  for (let i = 1; i <= 25; i++) {
+    await fs.writeFile(path.join(source, `item-${i}.txt`), `value-${i}`);
+    git('add', '.');
+    const message =
+      i === 4
+        ? '整理归档配置\n\n补充外部工具加密备份恢复边界说明。'
+        : i === 22
+          ? '优化发布清单\n\n支持双平台校验摘要核对。'
+          : `常规迭代提交 ${String(i).padStart(2, '0')}`;
+    const stamp = `${1700000000 + i * 60} +0800`;
+    execFileSync('git', ['-C', source, 'commit', '-m', message], {
+      encoding: 'utf8',
+      env: { ...process.env, GIT_AUTHOR_DATE: stamp, GIT_COMMITTER_DATE: stamp },
+    });
+    shas.push(git('rev-parse', 'HEAD'));
+  }
+  const bodyHitSha = shas[3]; // i === 4
+  const secondHitSha = shas[21]; // i === 22
+
+  await fs.mkdir(path.join(root, 'data'));
+  const env: Record<string, string> = {
+    ...process.env,
+    CLEVER_WORKBENCH_DATA_DIR: path.join(root, 'data'),
+  };
+  delete env.ELECTRON_RUN_AS_NODE;
+  const app = await electron.launch({ args: ['.'], env }),
+    page = await app.firstWindow();
+  try {
+    await sidebar(page, '工具').click();
+    await zipCard(page).getByRole('button', { name: 'ZIP 文本归档', exact: true }).click();
+    await page.getByRole('tab', { name: 'Git 筛选归档', exact: true }).click();
+    await page.getByLabel('Git 工作目录', { exact: true }).fill(source);
+    await page.getByRole('button', { name: '读取分支', exact: true }).click();
+    await idle(page);
+
+    await page.getByRole('button', { name: '应用筛选', exact: true }).click();
+    await idle(page);
+
+    // 1. Verify single-column vertical layout and default 20/page pagination
+    const rows = page.locator('.tool-commit-row');
+    await expect(rows).toHaveCount(20);
+    await expect(page.getByText('第 1-20 项，共 25 条')).toBeVisible();
+    const firstThreeBoxes = await rows.evaluateAll((elements) =>
+      elements.slice(0, 3).map((el) => {
+        const rect = el.getBoundingClientRect();
+        return { x: Math.round(rect.x), y: Math.round(rect.y), width: Math.round(rect.width) };
+      }),
+    );
+    expect(firstThreeBoxes[0].x).toBe(firstThreeBoxes[1].x);
+    expect(firstThreeBoxes[1].x).toBe(firstThreeBoxes[2].x);
+    expect(firstThreeBoxes[1].y).toBeGreaterThan(firstThreeBoxes[0].y);
+    expect(firstThreeBoxes[2].y).toBeGreaterThan(firstThreeBoxes[1].y);
+
+    // Flip to page 2 and verify 5 remaining commits
+    await page.locator('.tool-commits-pagination .ant-pagination-item-2').click();
+    await expect(rows).toHaveCount(5);
+    await expect(page.getByText('第 21-25 项，共 25 条')).toBeVisible();
+    expect((await state(page)).commits).toHaveLength(5);
+
+    // Select current page (5 items), then select all filtered (25 items)
+    await page.getByRole('button', { name: '全选本页', exact: true }).click();
+    await expect(page.locator('.tool-selection-summary')).toContainText('已选 5 项');
+    await page.getByRole('button', { name: '反选本页', exact: true }).click();
+    await expect(page.locator('.tool-selection-summary')).toContainText('已选 0 项');
+    await page.getByRole('button', { name: '全选全部筛选结果（共 25 项）', exact: true }).click();
+    await expect(page.locator('.tool-selection-summary')).toContainText('已选 25 项');
+    await idle(page);
+    await page.getByRole('button', { name: '清空', exact: true }).click();
+    await expect(page.locator('.tool-selection-summary')).toContainText('已选 0 项');
+
+    // 2. Fuzzy multi-keyword filter (subject + body AND) via Enter key + highlight & body excerpt
+    const keywordInput = page.getByLabel('提交关键字', { exact: true });
+    await keywordInput.fill('归档 加密备份');
+    await keywordInput.press('Enter');
+    await idle(page);
+    await expect(rows).toHaveCount(1);
+    await expect(rows.first().locator('.tool-commit-subject mark')).toHaveText('归档');
+    await expect(rows.first().locator('.tool-commit-excerpt')).toContainText('加密备份');
+    await expect(rows.first().locator('.tool-commit-excerpt mark')).toHaveText('加密备份');
+    await rows.first().getByRole('checkbox').check();
+    await idle(page);
+
+    // 3. Re-filter by SHA prefix, verify cross-filter retention & "仅看已选" view
+    await keywordInput.fill(secondHitSha.slice(0, 10));
+    await keywordInput.press('Enter');
+    await idle(page);
+    await expect(rows).toHaveCount(1);
+    await expect(rows.first().locator('.tool-commit-sha mark')).toHaveText(
+      secondHitSha.slice(0, 8),
+    );
+    await expect(page.locator('.tool-selection-summary')).toContainText(
+      '已选 1 项（其中 1 项不在当前筛选结果内）',
+    );
+    await rows.first().getByRole('checkbox').check();
+    await idle(page);
+
+    await page.getByRole('button', { name: '仅看已选', exact: true }).click();
+    await expect(rows).toHaveCount(2);
+    await expect(page.locator('.tool-commit-outside-tag')).toHaveText('当前筛选外');
+    await expect(rows.filter({ hasText: bodyHitSha.slice(0, 8) })).toBeVisible();
+
+    // 4. Verify dark theme & narrow 850px viewport layout without horizontal overflow
+    await page.getByRole('button', { name: '仅看已选', exact: true }).click();
+    await keywordInput.fill('');
+    await keywordInput.press('Enter');
+    await idle(page);
+    await expect(rows).toHaveCount(20);
+    await page.screenshot({ path: info.outputPath('zip-git-paginated-light.png') });
+    await page.evaluate(() => window.desktop.mutate({ type: 'settings', theme: 'dark' }));
+    await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
+    await page.setViewportSize({ width: 850, height: 820 });
+    await page.screenshot({ path: info.outputPath('zip-git-paginated-dark-narrow.png') });
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(
+      true,
+    );
+
+    // 5. No-match empty state
+    await keywordInput.fill('绝不存在的关键字xyz');
+    await keywordInput.press('Enter');
+    await idle(page);
+    await expect(rows).toHaveCount(0);
+    await expect(page.getByText(/当前筛选条件下没有匹配的提交/)).toBeVisible();
+  } finally {
+    await idle(page).catch(() => {});
+    await app.close();
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});

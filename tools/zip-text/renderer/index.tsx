@@ -5,6 +5,7 @@ import {
   DatePicker,
   Input,
   InputNumber,
+  Pagination,
   Select,
   ConfigProvider,
   Collapse,
@@ -13,7 +14,7 @@ import {
 import dayjs from 'dayjs';
 import { openDialogSelector } from '../../../src/shared/modal-state';
 import { PageHeading } from '../../../src/shared/WorkspaceUI';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArchiveIcon,
   FolderOpenIcon,
@@ -22,12 +23,21 @@ import {
   CheckCircleIcon,
 } from '@phosphor-icons/react';
 import {
+  DEFAULT_GIT_COMMIT_PAGE_SIZE,
+  GIT_COMMIT_PAGE_SIZES,
   defaultZipSettings,
+  type GitCommitPageSize,
   type GitFilter,
   type ZipCommand,
   type ZipSettings,
   type ZipState,
 } from '../contract';
+import {
+  parseKeywordTerms,
+  splitHighlightSegments,
+  splitShortShaHighlightSegments,
+  type HighlightSegment,
+} from '../git-keyword';
 import type { ToolPageProps } from '../../../src/tool-types';
 import { GuidanceButton } from '../../../src/features/guidance/Guidance';
 
@@ -36,6 +46,7 @@ type Draft = ZipSettings & {
   mode: Mode;
   branch: string;
   author: string;
+  keyword: string;
   start: string;
   end: string;
   recentHours: 0 | 24 | 48;
@@ -48,6 +59,7 @@ const initial = (): Draft => ({
   mode: 'pack',
   branch: '',
   author: '',
+  keyword: '',
   start: '',
   end: '',
   recentHours: 0,
@@ -73,6 +85,17 @@ const settingsOf = (draft: Draft): ZipSettings => ({
 });
 const validSize = (n: number) => Number.isInteger(n) && n >= 1 && n <= 200;
 const selectionKey = (values: string[]) => [...values].sort().join(',');
+function renderHighlighted(segments: HighlightSegment[]) {
+  return segments.map((segment, index) =>
+    segment.matched ? (
+      <mark className="tool-commit-mark" key={index}>
+        {segment.text}
+      </mark>
+    ) : (
+      <span key={index}>{segment.text}</span>
+    ),
+  );
+}
 
 export default function ZipTextPage({ registerFlush }: ToolPageProps) {
   const [draft, setDraft] = useState<Draft>(() => remembered ?? initial());
@@ -81,11 +104,11 @@ export default function ZipTextPage({ registerFlush }: ToolPageProps) {
   const [error, setError] = useState(''),
     [sending, setSending] = useState(false);
   const sendingRef = useRef(false),
-    pasteTarget = useRef<HTMLDivElement>(null);
+    pasteTarget = useRef<HTMLDivElement>(null),
+    stateSeqRef = useRef(0);
   const [password, setPassword] = useState(''),
     [confirm, setConfirm] = useState('');
-  const [visibleCommits, setVisibleCommits] = useState(200),
-    [visibleParts, setVisibleParts] = useState(200);
+  const [visibleParts, setVisibleParts] = useState(200);
   const [visibleFiles, setVisibleFiles] = useState(200);
   const [restoreOutputPreview, setRestoreOutputPreview] = useState('');
   const packing = draft.mode === 'pack' || draft.mode === 'git';
@@ -111,9 +134,10 @@ export default function ZipTextPage({ registerFlush }: ToolPageProps) {
     const refresh = async () => {
       if (polling) return;
       polling = true;
+      const startedSeq = stateSeqRef.current;
       try {
         const next = await window.desktop.tools.state('zip-text');
-        if (!active) return;
+        if (!active || startedSeq !== stateSeqRef.current) return;
         receive(next);
         if (!remembered) {
           remembered = { ...initial(), ...next.settings };
@@ -159,9 +183,10 @@ export default function ZipTextPage({ registerFlush }: ToolPageProps) {
     sendingRef.current = true;
     setSending(true);
     setError('');
+    const seq = ++stateSeqRef.current;
     try {
       const next = await window.desktop.tools.command('zip-text', command);
-      receive(next);
+      if (seq === stateSeqRef.current) receive(next);
       return true;
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
@@ -169,6 +194,21 @@ export default function ZipTextPage({ registerFlush }: ToolPageProps) {
     } finally {
       sendingRef.current = false;
       setSending(false);
+    }
+  }
+  async function sendCommitView(
+    patch: Omit<Extract<ZipCommand, { type: 'git.commits.view' }>, 'type'>,
+  ) {
+    const seq = ++stateSeqRef.current;
+    setError('');
+    try {
+      const next = await window.desktop.tools.command('zip-text', {
+        type: 'git.commits.view',
+        ...patch,
+      });
+      if (seq === stateSeqRef.current) receive(next);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : String(cause));
     }
   }
   useEffect(() => {
@@ -285,24 +325,80 @@ export default function ZipTextPage({ registerFlush }: ToolPageProps) {
     validSize(draft.partSizeMB) &&
     (draft.mode === 'paste' ? state.partsReady && !!draft.outputDir : !!draft.source.trim()) &&
     (draft.mode !== 'git' || (previewCurrent && !!preview?.available.length));
-  const displayedCommits = draft.branch === state?.branch ? state.commits : [];
-  const outside = draft.selected.filter(
-    (sha) => !displayedCommits.some((c) => c.sha === sha),
-  ).length;
-  function toggle(sha: string) {
-    update({
-      selected: draft.selected.includes(sha)
-        ? draft.selected.filter((s) => s !== sha)
-        : [...draft.selected, sha],
+  const branchMatched = !!draft.branch && draft.branch === state?.branch;
+  const displayedCommits = branchMatched ? (state?.commits ?? []) : [];
+  const commitTotal = branchMatched ? (state?.commitTotal ?? 0) : 0;
+  const commitFilteredTotal = branchMatched ? (state?.commitFilteredTotal ?? 0) : 0;
+  const commitPage = branchMatched ? (state?.commitPage ?? 1) : 1;
+  const commitPageSize = state?.commitPageSize ?? DEFAULT_GIT_COMMIT_PAGE_SIZE;
+  const selectedOnly = branchMatched && !!state?.commitSelectedOnly;
+  const commitQueried = branchMatched && !!state?.commitQueried;
+  const outside = branchMatched ? (state?.commitOutsideSelected ?? 0) : 0;
+  const appliedTerms = useMemo(
+    () => (branchMatched ? parseKeywordTerms(state?.commitKeyword ?? '') : []),
+    [branchMatched, state?.commitKeyword],
+  );
+  const selectedSet = useMemo(() => new Set(draft.selected), [draft.selected]);
+  const allCurrentPageSelected =
+    displayedCommits.length > 0 && displayedCommits.every((commit) => selectedSet.has(commit.sha));
+
+  function applyCommitFilter() {
+    if (!draft.source || !draft.branch) return;
+    void send({
+      type: 'git.commits',
+      filter: {
+        source: draft.source,
+        branch: draft.branch,
+        author: draft.author,
+        keyword: draft.keyword,
+        start: draft.start,
+        end: draft.end,
+        recentHours: draft.recentHours,
+      } satisfies GitFilter,
+      pageSize: commitPageSize,
+      selected: draft.selected,
     });
   }
-  function selectAll(invert = false) {
+  function updateSelection(nextSelected: string[], options?: { exitSelectedOnly?: boolean }) {
+    const unique = [...new Set(nextSelected)];
+    update({ selected: unique });
+    if (branchMatched) {
+      void sendCommitView({
+        selected: unique,
+        ...(options?.exitSelectedOnly ? { selectedOnly: false, page: 1 } : {}),
+      });
+    }
+  }
+  function toggle(sha: string) {
+    updateSelection(
+      selectedSet.has(sha)
+        ? draft.selected.filter((s) => s !== sha)
+        : [...draft.selected, sha],
+    );
+  }
+  function selectCurrentPage(invert = false) {
+    if (!displayedCommits.length) return;
     const next = new Set(draft.selected);
     for (const commit of displayedCommits) {
       if (invert && next.has(commit.sha)) next.delete(commit.sha);
       else next.add(commit.sha);
     }
-    update({ selected: [...next] });
+    updateSelection([...next]);
+  }
+  async function selectAllFiltered() {
+    if (!branchMatched || !commitFilteredTotal) return;
+    setError('');
+    try {
+      const response = await window.desktop.tools.command('zip-text', {
+        type: 'git.commits.allShas',
+      });
+      const allShas = response.commitAllShas ?? [];
+      if (!allShas.length) return;
+      const merged = [...new Set([...draft.selected, ...allShas])];
+      updateSelection(merged);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : String(cause));
+    }
   }
   function datePreset(value: string) {
     const day = new Date(),
@@ -465,7 +561,7 @@ export default function ZipTextPage({ registerFlush }: ToolPageProps) {
                             onChange={(e) => {
                               markNewRecordChanged();
                               update({ branch: e, selected: [] });
-                              setVisibleCommits(200);
+                              void sendCommitView({ selected: [], selectedOnly: false, page: 1 });
                             }}
                           >
                             {state.branches
@@ -482,14 +578,30 @@ export default function ZipTextPage({ registerFlush }: ToolPageProps) {
                           </Select>
                         </div>
                       </div>
-                      <label className="tool-field">
-                        作者
-                        <Input
-                          value={draft.author}
-                          placeholder="姓名或邮箱，支持部分匹配"
-                          onChange={(e) => update({ author: e.target.value })}
-                        />
-                      </label>
+                      <div className="tool-fields-two">
+                        <div className="tool-field">
+                          <label htmlFor="zip-git-author">作者</label>
+                          <Input
+                            id="zip-git-author"
+                            allowClear
+                            value={draft.author}
+                            placeholder="姓名或邮箱，支持部分匹配"
+                            onChange={(e) => update({ author: e.target.value })}
+                            onPressEnter={applyCommitFilter}
+                          />
+                        </div>
+                        <div className="tool-field">
+                          <label htmlFor="zip-git-keyword">提交关键字</label>
+                          <Input
+                            id="zip-git-keyword"
+                            allowClear
+                            value={draft.keyword}
+                            placeholder="标题、正文或哈希，空格分隔多词"
+                            onChange={(e) => update({ keyword: e.target.value })}
+                            onPressEnter={applyCommitFilter}
+                          />
+                        </div>
+                      </div>
                       <div className="tool-date-presets">
                         {[
                           ['all', '不限'],
@@ -535,86 +647,180 @@ export default function ZipTextPage({ registerFlush }: ToolPageProps) {
                         <p className="tool-hint">当前范围：过去 {draft.recentHours} 小时。</p>
                       )}
                       <Button
-                        htmlType="submit"
+                        htmlType="button"
                         type="default"
                         className="secondary-button"
-                        onClick={() => {
-                          setVisibleCommits(200);
-                          void send({
-                            type: 'git.commits',
-                            filter: {
-                              source: draft.source,
-                              branch: draft.branch,
-                              author: draft.author,
-                              start: draft.start,
-                              end: draft.end,
-                              recentHours: draft.recentHours,
-                            } satisfies GitFilter,
-                          });
-                        }}
+                        onClick={applyCommitFilter}
                       >
                         应用筛选
                       </Button>
                       <div className="tool-selection-actions">
-                        <span>
+                        <span className="tool-selection-summary">
                           已选 {draft.selected.length} 项
-                          {outside ? `（${outside} 项在当前筛选外）` : ''}
+                          {outside > 0 ? `（其中 ${outside} 项不在当前筛选结果内）` : ''}
                         </span>
-                        <Button
-                          htmlType="submit"
-                          type="text"
-                          className="text-button"
-                          onClick={() => selectAll()}
-                        >
-                          全选筛选结果
-                        </Button>
-                        <Button
-                          htmlType="submit"
-                          type="text"
-                          className="text-button"
-                          onClick={() => selectAll(true)}
-                        >
-                          反选
-                        </Button>
-                        <Button
-                          htmlType="submit"
-                          type="text"
-                          className="text-button"
-                          onClick={() => update({ selected: [] })}
-                        >
-                          清空
-                        </Button>
-                      </div>
-                      <div className="tool-commits">
-                        {displayedCommits.slice(0, visibleCommits).map((commit) => (
-                          <Checkbox
-                            className="tool-commit"
-                            key={commit.sha}
-                            checked={draft.selected.includes(commit.sha)}
-                            onChange={() => toggle(commit.sha)}
+                        <div className="tool-selection-buttons">
+                          <Button
+                            htmlType="button"
+                            type="text"
+                            className={`text-button tool-filter-toggle${selectedOnly ? ' is-active' : ''}`}
+                            aria-pressed={selectedOnly}
+                            disabled={!branchMatched || (!selectedOnly && !draft.selected.length)}
+                            onClick={() =>
+                              void sendCommitView({
+                                selectedOnly: !selectedOnly,
+                                page: 1,
+                                selected: draft.selected,
+                              })
+                            }
                           >
-                            <span>
-                              <strong>{commit.subject}</strong>
-                              <small>
-                                {commit.sha.slice(0, 8)} · {commit.author} ·{' '}
-                                {new Date(commit.timestamp * 1000).toLocaleString()}
-                              </small>
-                            </span>
-                          </Checkbox>
-                        ))}
+                            仅看已选
+                          </Button>
+                          <Button
+                            htmlType="button"
+                            type="text"
+                            className="text-button"
+                            disabled={!displayedCommits.length || allCurrentPageSelected}
+                            onClick={() => selectCurrentPage(false)}
+                          >
+                            全选本页
+                          </Button>
+                          <Button
+                            htmlType="button"
+                            type="text"
+                            className="text-button"
+                            disabled={!branchMatched || !commitFilteredTotal}
+                            onClick={() => void selectAllFiltered()}
+                          >
+                            全选全部筛选结果（共 {commitFilteredTotal} 项）
+                          </Button>
+                          <Button
+                            htmlType="button"
+                            type="text"
+                            className="text-button"
+                            disabled={!displayedCommits.length}
+                            onClick={() => selectCurrentPage(true)}
+                          >
+                            反选本页
+                          </Button>
+                          <Button
+                            htmlType="button"
+                            type="text"
+                            className="text-button"
+                            disabled={!draft.selected.length}
+                            onClick={() => updateSelection([], { exitSelectedOnly: true })}
+                          >
+                            清空
+                          </Button>
+                        </div>
+                      </div>
+                      <div className="tool-commits" role="list" aria-label="Git 提交列表">
+                        {displayedCommits.map((commit) => {
+                          const checked = selectedSet.has(commit.sha);
+                          return (
+                            <div
+                              className={`tool-commit-row${checked ? ' is-selected' : ''}`}
+                              role="listitem"
+                              key={commit.sha}
+                            >
+                              <Checkbox
+                                className="tool-commit"
+                                checked={checked}
+                                onChange={() => toggle(commit.sha)}
+                              >
+                                <span className="tool-commit-body">
+                                  <strong className="tool-commit-subject">
+                                    {renderHighlighted(
+                                      splitHighlightSegments(commit.subject, appliedTerms),
+                                    )}
+                                  </strong>
+                                  {commit.bodySnippet && (
+                                    <span
+                                      className="tool-commit-excerpt"
+                                      title={commit.bodySnippet}
+                                    >
+                                      {renderHighlighted(
+                                        splitHighlightSegments(commit.bodySnippet, appliedTerms),
+                                      )}
+                                    </span>
+                                  )}
+                                  <small className="tool-commit-meta">
+                                    <code className="tool-commit-sha">
+                                      {renderHighlighted(
+                                        splitShortShaHighlightSegments(commit.sha, appliedTerms, 8),
+                                      )}
+                                    </code>
+                                    <span>
+                                      {' '}
+                                      · {commit.author} ·{' '}
+                                      {commit.timestamp
+                                        ? new Date(commit.timestamp * 1000).toLocaleString()
+                                        : ''}
+                                    </span>
+                                    {selectedOnly && commit.inCurrentFilter === false && (
+                                      <span className="tool-commit-outside-tag">当前筛选外</span>
+                                    )}
+                                  </small>
+                                </span>
+                              </Checkbox>
+                            </div>
+                          );
+                        })}
                         {!displayedCommits.length && (
-                          <p className="tool-hint">应用筛选后选择提交；查询只读取本机历史。</p>
+                          <p className="tool-commits-empty">
+                            {selectedOnly ? (
+                              <>
+                                暂无已选提交。
+                                <Button
+                                  htmlType="button"
+                                  type="text"
+                                  className="text-button"
+                                  onClick={() =>
+                                    void sendCommitView({
+                                      selectedOnly: false,
+                                      page: 1,
+                                      selected: draft.selected,
+                                    })
+                                  }
+                                >
+                                  返回筛选结果
+                                </Button>
+                              </>
+                            ) : commitQueried ? (
+                              '当前筛选条件下没有匹配的提交，请调整关键字、作者或时间范围后重试。'
+                            ) : (
+                              '应用筛选后选择提交；查询只读取本机历史。'
+                            )}
+                          </p>
                         )}
                       </div>
-                      {displayedCommits.length > visibleCommits && (
-                        <Button
-                          htmlType="submit"
-                          type="text"
-                          className="text-button"
-                          onClick={() => setVisibleCommits((count) => count + 200)}
-                        >
-                          再显示 200 项（共 {displayedCommits.length} 项）
-                        </Button>
+                      {branchMatched && commitTotal > 0 && (
+                        <div className="tool-commits-pagination">
+                          <Pagination
+                            size="small"
+                            current={commitPage}
+                            pageSize={commitPageSize}
+                            total={commitTotal}
+                            pageSizeOptions={[...GIT_COMMIT_PAGE_SIZES]}
+                            showSizeChanger
+                            showQuickJumper
+                            showTotal={(total, range) =>
+                              `第 ${range[0]}-${range[1]} 项，共 ${total} 条`
+                            }
+                            onChange={(page, nextSize) => {
+                              const validPageSize = (
+                                GIT_COMMIT_PAGE_SIZES as readonly number[]
+                              ).includes(nextSize)
+                                ? (nextSize as GitCommitPageSize)
+                                : commitPageSize;
+                              void sendCommitView({
+                                page: validPageSize !== commitPageSize ? 1 : page,
+                                pageSize: validPageSize,
+                                selected: draft.selected,
+                              });
+                            }}
+                          />
+                        </div>
                       )}
                       <Button
                         htmlType="submit"

@@ -4,13 +4,16 @@ import os from 'node:os';
 import { randomUUID } from 'node:crypto';
 import type { Store } from '../../../electron/store';
 import {
+  DEFAULT_GIT_COMMIT_PAGE_SIZE,
+  GIT_COMMIT_PAGE_SIZES,
   defaultZipSettings,
+  type GitCommit,
+  type GitCommitPageSize,
+  type GitPreview,
+  type TextPart,
   type ZipCommand,
   type ZipSettings,
   type ZipState,
-  type TextPart,
-  type GitCommit,
-  type GitPreview,
 } from '../contract';
 import { collectionStatus } from './clipboard-parts';
 import { runToolWorker } from '../../../electron/tools/runner';
@@ -22,6 +25,16 @@ export class Controller {
   private temporary: string | null = null;
   private files = new Map<string, string>();
   private failedParts = new Set<string>();
+  /**
+   * 完整筛选提交仅缓存在主进程内存中；轮询 snapshot() 每次只下发当前页切片，
+   * 避免大仓库下每 400ms 全量 structuredClone 与 IPC 拷贝。
+   */
+  private filteredCommits: GitCommit[] = [];
+  private filteredShaSet = new Set<string>();
+  private filteredCommitMap = new Map<string, GitCommit>();
+  private knownCommits = new Map<string, GitCommit>();
+  private commitScopeKey = '';
+  private selectedShas: string[] = [];
   private state: ZipState = {
     busy: false,
     operation: '',
@@ -36,6 +49,14 @@ export class Controller {
     branches: [],
     branch: '',
     commits: [],
+    commitTotal: 0,
+    commitFilteredTotal: 0,
+    commitPage: 1,
+    commitPageSize: DEFAULT_GIT_COMMIT_PAGE_SIZE,
+    commitSelectedOnly: false,
+    commitQueried: false,
+    commitKeyword: '',
+    commitOutsideSelected: 0,
     preview: null,
   };
   private pending: Promise<void> = Promise.resolve();
@@ -112,15 +133,122 @@ export class Controller {
       }
     })();
   }
+  private resetCommits(clearKnown = true) {
+    this.filteredCommits = [];
+    this.filteredShaSet.clear();
+    this.filteredCommitMap.clear();
+    if (clearKnown) {
+      this.knownCommits.clear();
+      this.commitScopeKey = '';
+      this.selectedShas = [];
+    }
+    this.state.commits = [];
+    this.state.commitTotal = 0;
+    this.state.commitFilteredTotal = 0;
+    this.state.commitPage = 1;
+    this.state.commitSelectedOnly = false;
+    this.state.commitQueried = false;
+    this.state.commitKeyword = '';
+    this.state.commitOutsideSelected = 0;
+  }
+  private applyCommitView() {
+    const pageSize = this.state.commitPageSize;
+    let total: number;
+    let page: number;
+    let pageItems: GitCommit[];
+    if (this.state.commitSelectedOnly) {
+      const selectedList = this.selectedShas
+        .map((sha) => {
+          const inFilter = this.filteredCommitMap.get(sha);
+          if (inFilter) return { ...inFilter, inCurrentFilter: true };
+          const known = this.knownCommits.get(sha);
+          if (known) return { ...known, inCurrentFilter: false };
+          return {
+            sha,
+            timestamp: 0,
+            author: '',
+            email: '',
+            subject: sha.slice(0, 8),
+            inCurrentFilter: false,
+          };
+        })
+        .sort((a, b) => b.timestamp - a.timestamp);
+      total = selectedList.length;
+      const maxPage = Math.max(1, Math.ceil(total / pageSize));
+      page = Math.min(Math.max(1, this.state.commitPage), maxPage);
+      const start = (page - 1) * pageSize;
+      pageItems = selectedList.slice(start, start + pageSize);
+    } else {
+      total = this.filteredCommits.length;
+      const maxPage = Math.max(1, Math.ceil(total / pageSize));
+      page = Math.min(Math.max(1, this.state.commitPage), maxPage);
+      const start = (page - 1) * pageSize;
+      pageItems = this.filteredCommits
+        .slice(start, start + pageSize)
+        .map((commit) => ({ ...commit, inCurrentFilter: true }));
+    }
+    this.state.commitPage = page;
+    this.state.commitTotal = total;
+    this.state.commitFilteredTotal = this.filteredCommits.length;
+    this.state.commitOutsideSelected = this.state.commitQueried
+      ? this.selectedShas.filter((sha) => !this.filteredShaSet.has(sha)).length
+      : 0;
+    this.state.commits = pageItems;
+  }
   command(input: unknown) {
     if (!input || typeof input !== 'object' || !('type' in input) || typeof input.type !== 'string')
       throw new Error('工具操作无效。');
     const command = input as ZipCommand;
+    const isPageSize = (value: unknown): value is GitCommitPageSize =>
+      typeof value === 'number' &&
+      (GIT_COMMIT_PAGE_SIZES as readonly number[]).includes(value);
+    const optionalCommitList = (value: unknown): string[] => {
+      if (
+        !Array.isArray(value) ||
+        value.length > 100000 ||
+        value.some((v) => typeof v !== 'string' || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(v))
+      )
+        throw new Error('请选择有效的 Git 提交。');
+      return [...new Set(value)];
+    };
     if (command.type === 'restore.previewOutput') {
       return previewRestoreOutput(command.parent).then((restoreOutputPreview) => ({
         ...this.snapshot(),
         restoreOutputPreview,
       }));
+    }
+    if (command.type === 'git.commits.view') {
+      if (this.busy && this.state.operation !== 'git.preview')
+        throw new Error('当前工具仍在处理，请完成后再操作。');
+      if (
+        command.page !== undefined &&
+        (!Number.isInteger(command.page) || command.page < 1)
+      )
+        throw new Error('提交分页页码无效。');
+      if (command.pageSize !== undefined && !isPageSize(command.pageSize))
+        throw new Error('提交每页数量无效。');
+      if (command.selectedOnly !== undefined && typeof command.selectedOnly !== 'boolean')
+        throw new Error('筛选视图参数无效。');
+      if (command.selected !== undefined) this.selectedShas = optionalCommitList(command.selected);
+      const pageSizeChanged =
+        command.pageSize !== undefined && command.pageSize !== this.state.commitPageSize;
+      const modeChanged =
+        command.selectedOnly !== undefined &&
+        command.selectedOnly !== this.state.commitSelectedOnly;
+      if (command.pageSize !== undefined) this.state.commitPageSize = command.pageSize;
+      if (command.selectedOnly !== undefined) this.state.commitSelectedOnly = command.selectedOnly;
+      if (command.page !== undefined) this.state.commitPage = command.page;
+      else if (pageSizeChanged || modeChanged) this.state.commitPage = 1;
+      this.applyCommitView();
+      return this.snapshot();
+    }
+    if (command.type === 'git.commits.allShas') {
+      if (this.busy && this.state.operation !== 'git.preview')
+        throw new Error('当前工具仍在处理，请完成后再操作。');
+      return {
+        ...this.snapshot(),
+        commitAllShas: this.filteredCommits.map((commit) => commit.sha),
+      };
     }
     if (this.busy) throw new Error('当前工具仍在处理，请完成后再操作。');
     if (command.type !== 'settings') this.state.notice = '';
@@ -135,14 +263,9 @@ export class Controller {
       return value;
     };
     const commits = (value: unknown): string[] => {
-      if (
-        !Array.isArray(value) ||
-        !value.length ||
-        value.length > 100000 ||
-        value.some((v) => typeof v !== 'string' || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(v))
-      )
-        throw new Error('请选择有效的 Git 提交。');
-      return [...new Set(value)].sort();
+      const normalized = optionalCommitList(value);
+      if (!normalized.length) throw new Error('请选择有效的 Git 提交。');
+      return normalized.sort();
     };
     switch (command.type) {
       case 'settings':
@@ -151,7 +274,8 @@ export class Controller {
       case 'git.branches': {
         source(command.source);
         this.state.branches = [];
-        this.state.commits = [];
+        this.state.branch = '';
+        this.resetCommits(true);
         this.state.preview = null;
         this.start<{ branches: ZipState['branches']; branch: string }>(
           command.type,
@@ -169,18 +293,50 @@ export class Controller {
           ['source', 'branch', 'author', 'start', 'end'].some(
             (key) => typeof f[key as keyof typeof f] !== 'string',
           ) ||
+          (f.keyword !== undefined && typeof f.keyword !== 'string') ||
           ![0, 24, 48].includes(f.recentHours)
         )
           throw new Error('Git 筛选条件无效。');
         source(f.source);
-        if (f.author.length > 1000 || f.branch.length > 4096) throw new Error('Git 筛选条件过长。');
-        this.state.commits = [];
+        const keyword = f.keyword ?? '';
+        if (f.author.length > 1000 || keyword.length > 1000 || f.branch.length > 4096)
+          throw new Error('Git 筛选条件过长。');
+        if (command.pageSize !== undefined && !isPageSize(command.pageSize))
+          throw new Error('提交每页数量无效。');
+        const requestedSelected =
+          command.selected !== undefined ? optionalCommitList(command.selected) : undefined;
+        const nextScope = `${f.source}\0${f.branch}`;
+        const scopeChanged = nextScope !== this.commitScopeKey;
+        this.resetCommits(scopeChanged);
+        this.commitScopeKey = nextScope;
+        if (requestedSelected !== undefined) this.selectedShas = requestedSelected;
+        if (command.pageSize !== undefined) this.state.commitPageSize = command.pageSize;
+        const filter: ZipCommand & { type: 'git.commits' } = {
+          type: 'git.commits',
+          filter: { ...f, keyword },
+        };
         this.start<GitCommit[]>(
           command.type,
-          () => ({ type: 'commits', filter: f }),
+          () => ({ type: 'commits', filter: filter.filter }),
           (result) => {
-            this.state.commits = result;
+            this.filteredCommits = result;
+            this.filteredShaSet = new Set(result.map((commit) => commit.sha));
+            this.filteredCommitMap = new Map(result.map((commit) => [commit.sha, commit]));
+            for (const commit of result) {
+              this.knownCommits.set(commit.sha, {
+                sha: commit.sha,
+                timestamp: commit.timestamp,
+                author: commit.author,
+                email: commit.email,
+                subject: commit.subject,
+              });
+            }
             this.state.branch = f.branch;
+            this.state.commitKeyword = keyword.trim();
+            this.state.commitPage = 1;
+            this.state.commitSelectedOnly = false;
+            this.state.commitQueried = true;
+            this.applyCommitView();
           },
         );
         break;
@@ -347,7 +503,8 @@ export class Controller {
     this.state.parts = [];
     this.state.notice = '';
     this.state.preview = null;
-    this.state.commits = [];
+    this.resetCommits(true);
+    this.state.branch = '';
     this.state.branches = [];
   }
 }

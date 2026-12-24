@@ -710,3 +710,141 @@ body:has([data-workbench-dialog]) .tool-sandbox > iframe {
     flex-wrap: wrap;
   }
 }
+
+.tool-git .tool-selection-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) var(--space-3);
+  margin: var(--space-4) 0 var(--space-2);
+  font-size: var(--font-small);
+}
+.tool-git .tool-selection-summary {
+  color: var(--secondary);
+  margin-right: auto;
+}
+.tool-git .tool-selection-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1);
+}
+.tool-git .tool-filter-toggle.is-active {
+  color: var(--accent);
+  background: var(--selected);
+  font-weight: 600;
+}
+.tool-git .tool-commits {
+  display: flex;
+  flex-direction: column;
+  max-height: 420px;
+  overflow: auto;
+  margin: var(--space-3) 0;
+  border: var(--border);
+  border-radius: var(--radius-control);
+  background: var(--panel);
+}
+.tool-git .tool-commit-row {
+  border-bottom: var(--border);
+  transition: background var(--duration) ease;
+}
+.tool-git .tool-commit-row:last-child {
+  border-bottom: 0;
+}
+.tool-git .tool-commit-row:hover {
+  background: var(--hover);
+}
+.tool-git .tool-commit-row.is-selected {
+  background: color-mix(in srgb, var(--accent) 8%, transparent);
+}
+.tool-git .tool-commit.ant-checkbox-wrapper {
+  display: flex;
+  width: 100%;
+  align-items: flex-start;
+  gap: var(--space-3);
+  padding: var(--space-3) var(--space-4);
+  margin: 0;
+  border-bottom: 0;
+  box-sizing: border-box;
+  cursor: pointer;
+}
+.tool-git .tool-commit.ant-checkbox-wrapper .ant-checkbox {
+  margin-top: 2px;
+  flex-shrink: 0;
+}
+.tool-git .tool-commit.ant-checkbox-wrapper > span:last-child {
+  flex: 1;
+  min-width: 0;
+  padding: 0;
+}
+.tool-git .tool-commit-body {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.tool-git .tool-commit-subject {
+  display: block;
+  font-size: var(--font-small);
+  font-weight: 500;
+  color: var(--text);
+  overflow-wrap: anywhere;
+  line-height: var(--leading-normal);
+}
+.tool-git .tool-commit-excerpt {
+  display: block;
+  font-size: var(--font-caption);
+  color: var(--secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  line-height: var(--leading-normal);
+}
+.tool-git .tool-commit-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  color: var(--secondary);
+  font-size: var(--font-caption);
+  margin-top: 1px;
+  line-height: var(--leading-normal);
+}
+.tool-git .tool-commit-sha {
+  font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: var(--font-caption);
+  color: var(--secondary);
+}
+.tool-git .tool-commit-mark {
+  background: color-mix(in srgb, var(--accent) 22%, transparent);
+  color: inherit;
+  border-radius: 3px;
+  padding: 0 2px;
+}
+.tool-git .tool-commit-outside-tag {
+  font-size: 11px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: var(--hover);
+  border: var(--border);
+  color: var(--secondary);
+}
+.tool-git .tool-commits-empty {
+  margin: 0;
+  padding: var(--space-6) var(--space-4);
+  text-align: center;
+  font-size: var(--font-small);
+  color: var(--secondary);
+}
+.tool-git .tool-commits-pagination {
+  display: flex;
+  justify-content: flex-end;
+  align-items: center;
+  margin: var(--space-3) 0 var(--space-4);
+}
+.tool-git .tool-commits-pagination .ant-pagination {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  row-gap: var(--space-2);
+}

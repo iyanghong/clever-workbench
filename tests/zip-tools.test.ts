@@ -16,6 +16,13 @@ import {
   collectionStatus,
 } from '../tools/zip-text/main/clipboard-parts';
 import { gitBranches, gitCommits, gitPreview, dateBounds } from '../tools/zip-text/main/git-files';
+import {
+  buildBodySnippet,
+  matchGitCommitKeyword,
+  parseKeywordTerms,
+  splitHighlightSegments,
+  splitShortShaHighlightSegments,
+} from '../tools/zip-text/git-keyword';
 import { Controller as ZipTextTool } from '../tools/zip-text/main/controller';
 import { Store } from '../electron/store';
 
@@ -365,6 +372,261 @@ test('Git 字面目录范围、作者筛选、删除路径、当前磁盘内容�
   ).rejects.toThrow('范围已变化');
   expect(() => dateBounds('2025-02-29', '')).toThrow('日期无效');
   expect(() => dateBounds('2026-10-20', '2026-10-19')).toThrow('不能晚于');
+});
+
+test('提交关键字解析、多词 AND 匹配、正文摘要截取与高亮切片', () => {
+  expect(parseKeywordTerms('  更新   备份  更新 ')).toEqual(['更新', '备份']);
+  expect(parseKeywordTerms('   ')).toEqual([]);
+
+  const sha = 'fd7d946e1234567890abcdef1234567890abcdef';
+  const commit = {
+    sha,
+    subject: '发布前整理',
+    body: '第一段说明。\n这里补充了较长的背景信息，用于在正文深处记录 外部工具 备份恢复 的边界处理细节。',
+  };
+  const hit = matchGitCommitKeyword(commit, parseKeywordTerms('整理 备份恢复'));
+  expect(hit.matched).toBe(true);
+  expect(hit.bodyMatchedTerms).toEqual(['备份恢复']);
+  expect(hit.bodyOnlyTerms).toEqual(['备份恢复']);
+
+  const snippet = buildBodySnippet(commit.body, hit.bodyMatchedTerms, hit.bodyOnlyTerms, 40);
+  expect(snippet).toBeDefined();
+  expect(snippet).toContain('备份恢复');
+  expect(snippet!.length).toBeLessThanOrEqual(42);
+
+  expect(matchGitCommitKeyword(commit, parseKeywordTerms('整理 不存在词')).matched).toBe(false);
+  expect(matchGitCommitKeyword(commit, parseKeywordTerms('FD7D946E1234')).matched).toBe(true);
+
+  expect(splitHighlightSegments('修复 ZIP 归档备份问题', ['zip', '归档'])).toEqual([
+    { text: '修复 ', matched: false },
+    { text: 'ZIP', matched: true },
+    { text: ' ', matched: false },
+    { text: '归档', matched: true },
+    { text: '备份问题', matched: false },
+  ]);
+  expect(splitShortShaHighlightSegments(sha, ['fd7d946e1234'], 8)).toEqual([
+    { text: 'fd7d946e', matched: true },
+  ]);
+  expect(splitShortShaHighlightSegments(sha, ['946e'], 8)).toEqual([
+    { text: 'fd7d', matched: false },
+    { text: '946e', matched: true },
+  ]);
+});
+
+test('Git 提交关键字模糊筛选与主进程控制器缓存分页、全选全部与仅看已选', async () => {
+  const root = await temporary();
+  const source = path.join(root, 'repo');
+  await fs.mkdir(source);
+  const git = (...args: string[]) =>
+    execFileSync('git', ['-C', source, ...args], { encoding: 'utf8' }).trim();
+  git('init', '-b', 'main');
+  git('config', 'user.name', '分页作者');
+  git('config', 'user.email', 'pager@example.invalid');
+
+  const shas: string[] = [];
+  for (let i = 1; i <= 25; i++) {
+    await fs.writeFile(path.join(source, `f-${i}.txt`), `content-${i}`);
+    git('add', '.');
+    const message =
+      i === 5
+        ? '整理版本说明\n\n详细记录外部工具加密备份迁移方案，包含多行正文说明。'
+        : i === 12
+          ? '修复更新下载重试\n\n补充断流续传与校验清单核对。'
+          : i === 25
+            ? '唯一里程碑收尾'
+            : `常规提交 ${String(i).padStart(2, '0')}`;
+    const stamp = `${1700000000 + i * 60} +0800`;
+    execFileSync('git', ['-C', source, 'commit', '-m', message], {
+      encoding: 'utf8',
+      env: { ...process.env, GIT_AUTHOR_DATE: stamp, GIT_COMMITTER_DATE: stamp },
+    });
+    shas.push(git('rev-parse', 'HEAD'));
+  }
+  const bodyHitSha = shas[4]; // i === 5
+  const updateHitSha = shas[11]; // i === 12
+
+  // Direct gitCommits: subject + body AND matching, SHA matching, bodySnippet only on body hits
+  const bodyMatches = await gitCommits({
+    source,
+    branch: 'refs/heads/main',
+    author: '',
+    keyword: '整理 加密备份',
+    start: '',
+    end: '',
+    recentHours: 0,
+  });
+  expect(bodyMatches).toHaveLength(1);
+  expect(bodyMatches[0].sha).toBe(bodyHitSha);
+  expect(bodyMatches[0].bodySnippet).toContain('加密备份');
+
+  const subjectOnlyMatches = await gitCommits({
+    source,
+    branch: 'refs/heads/main',
+    author: '',
+    keyword: '里程碑 收尾',
+    start: '',
+    end: '',
+    recentHours: 0,
+  });
+  expect(subjectOnlyMatches).toHaveLength(1);
+  expect(subjectOnlyMatches[0].bodySnippet).toBeUndefined();
+
+  const shaMatches = await gitCommits({
+    source,
+    branch: 'refs/heads/main',
+    author: '',
+    keyword: updateHitSha.slice(0, 12).toUpperCase(),
+    start: '',
+    end: '',
+    recentHours: 0,
+  });
+  expect(shaMatches).toHaveLength(1);
+  expect(shaMatches[0].sha).toBe(updateHitSha);
+
+  // Controller main-process pagination cache: snapshots only include current page
+  const worker = path.join(root, 'zip-worker.cjs');
+  await build({
+    entryPoints: ['tools/zip-text/main/worker.ts'],
+    outfile: worker,
+    bundle: true,
+    platform: 'node',
+    format: 'cjs',
+    target: 'node24',
+  });
+  const store = new Store(path.join(root, 'data'));
+  stores.push(store);
+  const tool = new ZipTextTool(store, worker);
+  try {
+    tool.command({ type: 'git.branches', source });
+    await tool.whenIdle();
+
+    tool.command({
+      type: 'git.commits',
+      filter: {
+        source,
+        branch: 'refs/heads/main',
+        author: '',
+        keyword: '',
+        start: '',
+        end: '',
+        recentHours: 0,
+      },
+    });
+    await tool.whenIdle();
+
+    const page1 = tool.snapshot();
+    expect(page1.commitQueried).toBe(true);
+    expect(page1.commitTotal).toBe(25);
+    expect(page1.commitFilteredTotal).toBe(25);
+    expect(page1.commitPage).toBe(1);
+    expect(page1.commitPageSize).toBe(20);
+    expect(page1.commits).toHaveLength(20);
+    expect(page1.commitAllShas).toBeUndefined();
+
+    // Flip to page 2 synchronously without spawning a worker
+    const page2 = tool.command({ type: 'git.commits.view', page: 2 }) as ReturnType<
+      typeof tool.snapshot
+    >;
+    expect(page2.busy).toBe(false);
+    expect(page2.commitPage).toBe(2);
+    expect(page2.commits).toHaveLength(5);
+
+    // Switch pageSize to 10 resets to page 1; page 3 has 5 items
+    const sized = tool.command({ type: 'git.commits.view', pageSize: 10 }) as ReturnType<
+      typeof tool.snapshot
+    >;
+    expect(sized.commitPage).toBe(1);
+    expect(sized.commitPageSize).toBe(10);
+    expect(sized.commits).toHaveLength(10);
+    const page3 = tool.command({ type: 'git.commits.view', page: 3 }) as ReturnType<
+      typeof tool.snapshot
+    >;
+    expect(page3.commits).toHaveLength(5);
+
+    // On-demand allShas returns all 25 SHAs without polluting subsequent snapshots
+    const allResp = tool.command({ type: 'git.commits.allShas' }) as ReturnType<
+      typeof tool.snapshot
+    >;
+    expect(allResp.commitAllShas).toHaveLength(25);
+    expect(tool.snapshot().commitAllShas).toBeUndefined();
+    expect(tool.snapshot().commits).toHaveLength(5);
+
+    // Cross-filter selection & "仅看已选" view with clean metadata and no stale bodySnippet
+    tool.command({
+      type: 'git.commits',
+      filter: {
+        source,
+        branch: 'refs/heads/main',
+        author: '',
+        keyword: '加密备份',
+        start: '',
+        end: '',
+        recentHours: 0,
+      },
+      selected: [bodyHitSha],
+    });
+    await tool.whenIdle();
+    expect(tool.snapshot().commits).toHaveLength(1);
+    expect(tool.snapshot().commits[0].bodySnippet).toContain('加密备份');
+
+    // Re-filter by another keyword while preserving bodyHitSha as selected
+    tool.command({
+      type: 'git.commits',
+      filter: {
+        source,
+        branch: 'refs/heads/main',
+        author: '',
+        keyword: '断流续传',
+        start: '',
+        end: '',
+        recentHours: 0,
+      },
+      selected: [bodyHitSha],
+    });
+    await tool.whenIdle();
+    const refiltered = tool.snapshot();
+    expect(refiltered.commitFilteredTotal).toBe(1);
+    expect(refiltered.commits[0].sha).toBe(updateHitSha);
+    expect(refiltered.commitOutsideSelected).toBe(1);
+
+    // Switch to "仅看已选" containing one in-filter and one outside-filter commit
+    const selectedView = tool.command({
+      type: 'git.commits.view',
+      selectedOnly: true,
+      selected: [bodyHitSha, updateHitSha],
+    }) as ReturnType<typeof tool.snapshot>;
+    expect(selectedView.commitSelectedOnly).toBe(true);
+    expect(selectedView.commitTotal).toBe(2);
+    expect(selectedView.commitFilteredTotal).toBe(1);
+    expect(selectedView.commitOutsideSelected).toBe(1);
+    expect(selectedView.commits.map((c) => c.sha)).toEqual([updateHitSha, bodyHitSha]);
+    expect(selectedView.commits[0].inCurrentFilter).toBe(true);
+    expect(selectedView.commits[0].bodySnippet).toContain('断流续传');
+    expect(selectedView.commits[1].inCurrentFilter).toBe(false);
+    expect(selectedView.commits[1].bodySnippet).toBeUndefined();
+
+    // Validation guards
+    expect(() => tool.command({ type: 'git.commits.view', page: 0 })).toThrow('页码无效');
+    expect(() =>
+      tool.command({ type: 'git.commits.view', pageSize: 15 as unknown as 20 }),
+    ).toThrow('每页数量无效');
+    expect(() =>
+      tool.command({
+        type: 'git.commits',
+        filter: {
+          source,
+          branch: 'refs/heads/main',
+          author: '',
+          keyword: 'a'.repeat(1001),
+          start: '',
+          end: '',
+          recentHours: 0,
+        },
+      }),
+    ).toThrow('过长');
+  } finally {
+    await tool.dispose();
+  }
 });
 
 test.skipIf(!process.env.ZIP_TOOL_LARGE)(
