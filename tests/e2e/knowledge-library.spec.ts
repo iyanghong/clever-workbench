@@ -11,7 +11,7 @@ import { samples, pdfFixture } from '../fixtures/knowledge-samples';
 import { legacyDocument, closeAsLegacy } from '../fixtures/legacy-documents';
 
 async function launch(seed?: (directory: string) => Promise<void>, fromArchive = false) {
-  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'cwb-library-'));
+  const directory = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'cwb-library-')));
   if (seed) await seed(directory);
   const env: Record<string, string> = { ...process.env, CLEVER_WORKBENCH_DATA_DIR: directory };
   delete env.ELECTRON_RUN_AS_NODE;

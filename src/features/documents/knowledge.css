@@ -310,7 +310,7 @@
 .kb-back.ant-btn {
   display: none;
 }
-@container knowledge (max-width:850px) {
+@container knowledge (max-width:780px) {
   .knowledge-page .kb-layout {
     grid-template-columns: minmax(0, 1fr);
     padding: 8px;

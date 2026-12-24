@@ -1,6 +1,7 @@
 name: Desktop package and runtime checks
 on:
   push:
+    tags-ignore: ['v*']
   pull_request:
   workflow_dispatch:
     inputs:
