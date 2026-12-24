@@ -599,11 +599,30 @@ export class KnowledgeLibrary {
         }),
       120,
     );
+    this.scheduled.unref?.();
+  }
+  async stopBackground() {
+    this.listener = undefined;
+    this.onExtracted = undefined;
+    clearTimeout(this.scheduled);
+    this.scheduled = undefined;
+    this.monitor.close();
+    await Promise.race([
+      Promise.allSettled([
+        this.monitor.whenIdle(),
+        this.cacheInstance?.stopWorker() ?? Promise.resolve(),
+      ]),
+      new Promise<void>((resolve) => {
+        const timer = setTimeout(resolve, 5000);
+        timer.unref?.();
+      }),
+    ]);
   }
   close() {
     this.listener = undefined;
     this.onExtracted = undefined;
     clearTimeout(this.scheduled);
+    this.scheduled = undefined;
     this.monitor.close();
     this.cacheInstance?.close();
   }

@@ -47,6 +47,7 @@ export class KnowledgeIndex {
   private debounceTimer: ReturnType<typeof setTimeout> | null = null;
   private activePromise: Promise<void> | null = null;
   private activeTestController: AbortController | null = null;
+  private terminating = new Set<Promise<unknown>>();
   private detectedEmbedMode: { sig: string; mode: EmbedCompatibilityMode } | null = null;
 
   constructor(
@@ -74,7 +75,9 @@ export class KnowledgeIndex {
         if (finished) return;
         finished = true;
         signal?.removeEventListener('abort', onAbort);
-        void worker.terminate();
+        const stopping = worker.terminate().catch(() => {});
+        this.terminating.add(stopping);
+        void stopping.finally(() => this.terminating.delete(stopping));
         if (err) reject(err);
         else resolve(val!);
       };
@@ -1028,8 +1031,17 @@ export class KnowledgeIndex {
     }
   }
 
-  whenIdle(): Promise<void> {
-    return this.activePromise ?? Promise.resolve();
+  async whenIdle(): Promise<void> {
+    await (this.activePromise ?? Promise.resolve());
+    if (this.terminating.size) {
+      await Promise.race([
+        Promise.allSettled([...this.terminating]),
+        new Promise<void>((resolve) => {
+          const timer = setTimeout(resolve, 3000);
+          timer.unref?.();
+        }),
+      ]);
+    }
   }
 }
 

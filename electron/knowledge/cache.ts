@@ -416,9 +416,21 @@ export class ParseCache {
     }
     return matches;
   }
+  async stopWorker() {
+    this.stopped = true;
+    const pending = this.pending?.catch(() => {});
+    const wait = Promise.allSettled([this.worker.close(), ...(pending ? [pending] : [])]);
+    await Promise.race([
+      wait,
+      new Promise<void>((resolve) => {
+        const timer = setTimeout(resolve, 5000);
+        timer.unref?.();
+      }),
+    ]);
+  }
   close() {
     this.stopped = true;
-    this.worker.close();
+    void this.worker.close();
     if (this.db.isOpen) this.db.close();
   }
 }

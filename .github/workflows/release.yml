@@ -20,7 +20,7 @@ concurrency:
 jobs:
   build-macos:
     runs-on: macos-latest
-    timeout-minutes: 35
+    timeout-minutes: 55
     env:
       RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
     steps:

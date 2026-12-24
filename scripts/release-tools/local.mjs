@@ -293,7 +293,7 @@ export async function activeRuns(github) {
 export async function watchWorkflow(
   github,
   prepared,
-  { log, sleep = delay, timeout = 50 * 60000, resume = false, now = Date.now } = {},
+  { log, sleep = delay, timeout = 65 * 60000, resume = false, now = Date.now } = {},
 ) {
   const started = now();
   let run,

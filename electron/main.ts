@@ -123,6 +123,7 @@ function flushRenderer() {
       pendingFlush.delete(id);
       reject(new Error('无法确认编辑内容已保存，请返回检查。'));
     }, 15000);
+    timer.unref?.();
     pendingFlush.set(id, {
       resolve: () => {
         clearTimeout(timer);
@@ -364,16 +365,26 @@ function createWindow() {
         localImports?.dispose();
         await tools.dispose();
         await guidanceDevice?.whenIdle();
+        // Finish stopping knowledge/index worker threads before app.quit() enters will-quit,
+        // avoiding macOS teardown hangs while a Worker is mid-bootstrap inside app.asar.
+        if (quitting || process.platform !== 'darwin') {
+          await store?.knowledge.stopBackground();
+          agentService?.abortAll('应用正在退出。');
+          await agentService?.index.whenIdle();
+        }
         allowClose = true;
         if (quitting) app.quit();
         else window?.close();
       } catch (e) {
         quitting = false;
-        await dialog.showMessageBox(window!, {
-          type: 'warning',
-          message: e instanceof Error ? e.message : String(e),
-          buttons: ['返回应用'],
-        });
+        console.error('[window-close]', e instanceof Error ? e.message : String(e));
+        if (window && !window.isDestroyed()) {
+          await dialog.showMessageBox(window, {
+            type: 'warning',
+            message: e instanceof Error ? e.message : String(e),
+            buttons: ['返回应用'],
+          });
+        }
       } finally {
         closePending = false;
       }

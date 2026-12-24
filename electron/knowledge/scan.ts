@@ -276,6 +276,12 @@ export class FolderMonitor {
     this.pending = job;
     return job;
   }
+  whenIdle() {
+    return this.pending.then(
+      () => {},
+      () => {},
+    );
+  }
   close() {
     this.listener = undefined;
     this.signal.abort();

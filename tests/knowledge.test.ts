@@ -4,6 +4,7 @@ import path from 'node:path';
 import os from 'node:os';
 import { DatabaseSync } from 'node:sqlite';
 import { Store } from '../electron/store';
+import { ParseWorker } from '../electron/knowledge/pipeline';
 import { emptyContent } from '../src/domain';
 import { legacyDocument, closeAsLegacy } from './fixtures/legacy-documents';
 import { samples, pdfFixture } from './fixtures/knowledge-samples';
@@ -757,5 +758,36 @@ test('SQLite 已自动回滚时保留拒绝原因并撤回本次迁出写入', (
     expect(db.document(id).markdown).toBe('原内容');
   } finally {
     db.close();
+  }
+});
+
+test('ParseWorker.close 与 KnowledgeLibrary.stopBackground 在解析运行中可中止并等待工作线程退出', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cwb-worker-stop-'));
+  const slowWorker = path.join(root, 'slow-worker.cjs');
+  fs.writeFileSync(
+    slowWorker,
+    `const { parentPort } = require('node:worker_threads');
+parentPort.on('message', () => { setTimeout(() => {}, 60000); });`,
+  );
+  const store = new Store(path.join(root, 'data'), {
+    defaultSpace: path.join(root, 'notes'),
+    workerFile: slowWorker,
+  });
+  try {
+    const worker = new ParseWorker(slowWorker);
+    const pending = worker.run({ filename: slowWorker, extension: 'md', contentHash: 'abc' });
+    await worker.close();
+    expect((await pending).status).toBe('failed');
+
+    store.mutate({
+      type: 'document.create',
+      initial: { title: '关闭测试', markdown: '测试内容', content: emptyContent() },
+    });
+    const run = store.knowledge.parsePending();
+    await store.knowledge.stopBackground();
+    await run;
+  } finally {
+    store.close();
+    fs.rmSync(root, { recursive: true, force: true });
   }
 });
