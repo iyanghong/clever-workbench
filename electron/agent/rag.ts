@@ -1032,7 +1032,16 @@ export class KnowledgeIndex {
   }
 
   async whenIdle(): Promise<void> {
-    await (this.activePromise ?? Promise.resolve());
+    const active = this.activePromise;
+    if (active) {
+      await Promise.race([
+        active.catch(() => {}),
+        new Promise<void>((resolve) => {
+          const timer = setTimeout(resolve, 5000);
+          timer.unref?.();
+        }),
+      ]);
+    }
     if (this.terminating.size) {
       await Promise.race([
         Promise.allSettled([...this.terminating]),
