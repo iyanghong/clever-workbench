@@ -30,6 +30,7 @@ export function portableMarkdown(
   markdown: string,
   imagePath: string | ((name: string) => string),
   preserveHtml = false,
+  relativeImages?: ReadonlyMap<string, string>,
 ) {
   const parser = new Marked({ gfm: true, async: false });
   parser.use({
@@ -129,7 +130,7 @@ export function portableMarkdown(
         return `[${label}](<${href.replace(/</g, '%3C').replace(/>/g, '%3E')}>${titleSuffix(title)})`;
       },
       image({ href, title, text }) {
-        const name = localImage(href);
+        const name = relativeImages?.get(href) ?? localImage(href);
         return name
           ? `![${escapeMarkdown(decodeHTML(text))}](${typeof imagePath === 'string' ? imagePath + name : imagePath(name)}${titleSuffix(title)})`
           : escapeMarkdown(`外部图片：${decodeHTML(text)} ${href}`);

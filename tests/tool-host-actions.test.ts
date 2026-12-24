@@ -117,7 +117,7 @@ test('工作台按字段筛选普通资料，不暴露凭据、私钥、偏好�
     },
   }).createdId!;
   const doc = store.mutate({ type: 'document.create' }).createdId!;
-  store.mutate({ type: 'document.delete', id: doc });
+  await store.knowledge.trash(doc, (filename) => fs.promises.unlink(filename));
   const summary = await call('host.ledger.system-summary', { systemId });
   expect(summary).toMatchObject({
     accounts: [{ id: accountId, name: '生产管理员' }],
@@ -171,4 +171,44 @@ test('主体导航只接受已知页面与有效资料，不能借通用导航�
   await expect(
     broker.invoke(hostCaller, 'host.ui.navigate', { module: 'settings' }),
   ).rejects.toThrow('参数');
+});
+
+test('原有外部工具权限只读普通 Markdown，不能借列表、搜索、直接 ID 或转调读取新文件类型与敏感待审文件', async () => {
+  const { store, call } = await setup(),
+    kb = store.knowledge;
+  const space = kb.spaces.get();
+  kb.folder(space.id, '内部目录');
+  const add = (name: string, text: string) =>
+    kb.importFile(space.id, '内部目录', name, Buffer.from(text));
+  const note = add('说明.md', '# 可见说明\n常规内容');
+  const forbidden = [
+    add('内网配置.json', '{"address":"专属服务器"}'),
+    add('部署表.csv', '主机,端口\n专属服务器,443'),
+    add('交付.md', 'password: fictional-sensitive'),
+    add('参数.txt', '专属服务器'),
+  ];
+  await kb.parsePending();
+  const list = await call('host.documents.list');
+  expect(list).toEqual([{ id: note, title: '说明', updatedAt: expect.any(Number) }]);
+  const detail = await call('host.documents.get', { id: note });
+  expect(detail).toEqual({
+    id: note,
+    title: '说明',
+    markdown: '# 可见说明\n常规内容',
+    updatedAt: expect.any(Number),
+  });
+  expect(await call('host.search.query', { query: '专属服务器' })).toEqual([]);
+  expect(await call('host.search.query', { query: 'fictional-sensitive' })).toEqual([]);
+  for (const id of forbidden) {
+    for (const action of [
+      'host.documents.get',
+      'host.documents.outline',
+      'host.documents.read-section',
+    ]) {
+      await expect(call(action, { id })).rejects.toThrow(/文档/);
+    }
+    await expect(
+      call('tool.relay.forward', { id: 'host.documents.get', body: { id } }),
+    ).rejects.toThrow(/文档/);
+  }
 });

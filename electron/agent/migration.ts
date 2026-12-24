@@ -1,5 +1,11 @@
 import type { DatabaseSync } from 'node:sqlite';
-import type { AgentSettings } from '../../src/agent-types';
+import { AGENT_PREFERENCE_CATEGORIES, type AgentSettings } from '../../src/agent-types';
+import {
+  initialParser,
+  spacePermissions,
+  validateParser,
+  parserSecret,
+} from '../knowledge/settings';
 import { validateProviderUrl } from './providers';
 
 export const agentTables = [
@@ -10,6 +16,8 @@ export const agentTables = [
 ];
 
 export const defaultAgentSettings: AgentSettings = {
+  authorizedSpaces: {},
+  enhancedParser: initialParser,
   defaultProviderId: null,
   defaultModel: '',
   maxSteps: 12,
@@ -20,6 +28,7 @@ export const defaultAgentSettings: AgentSettings = {
     guidanceRead: true,
     builtinTools: true,
     hostWrite: true,
+    hostEdit: true,
   },
   allowedExternalTools: [],
   excludedSystemIds: [],
@@ -32,41 +41,58 @@ export const defaultAgentSettings: AgentSettings = {
     model: '',
     cloudConsentAt: null,
   },
+  reranker: {
+    enabled: false,
+    source: 'provider',
+    providerId: null,
+    baseUrl: '',
+    model: '',
+    cloudConsentAt: null,
+  },
+  preferences: {
+    guidelines: '',
+    conventions: [],
+  },
 };
 
 export function migrateAgent(db: DatabaseSync) {
-  if (Number(db.prepare('PRAGMA user_version').get()!.user_version) >= 15) return;
-  db.exec(`
-    CREATE TABLE IF NOT EXISTS model_providers (
-      id TEXT PRIMARY KEY,
-      name TEXT NOT NULL,
-      protocol TEXT NOT NULL CHECK(protocol IN ('openai-compatible','anthropic','ollama')),
-      baseUrl TEXT NOT NULL,
-      modelsJson TEXT NOT NULL,
-      defaultModel TEXT NOT NULL,
-      contextWindow INTEGER NOT NULL,
-      enabled INTEGER NOT NULL,
-      cloudConsentAt INTEGER,
-      createdAt INTEGER NOT NULL,
-      updatedAt INTEGER NOT NULL
-    );
-    CREATE TABLE IF NOT EXISTS model_provider_secrets (
-      providerId TEXT PRIMARY KEY REFERENCES model_providers(id) ON DELETE CASCADE,
-      value TEXT NOT NULL,
-      updatedAt INTEGER NOT NULL
-    );
-    CREATE TABLE IF NOT EXISTS agent_settings (
-      key TEXT PRIMARY KEY,
-      value TEXT NOT NULL,
-      updatedAt INTEGER NOT NULL
-    );
-    CREATE TABLE IF NOT EXISTS agent_secrets (
-      scope TEXT PRIMARY KEY,
-      value TEXT NOT NULL,
-      updatedAt INTEGER NOT NULL
-    );
-    PRAGMA user_version=15;
-  `);
+  const currentVersion = Number(db.prepare('PRAGMA user_version').get()!.user_version);
+  if (currentVersion >= 16) return;
+  if (currentVersion < 15) {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS model_providers (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        protocol TEXT NOT NULL CHECK(protocol IN ('openai-compatible','anthropic','ollama')),
+        baseUrl TEXT NOT NULL,
+        modelsJson TEXT NOT NULL,
+        defaultModel TEXT NOT NULL,
+        contextWindow INTEGER NOT NULL,
+        enabled INTEGER NOT NULL,
+        cloudConsentAt INTEGER,
+        createdAt INTEGER NOT NULL,
+        updatedAt INTEGER NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS model_provider_secrets (
+        providerId TEXT PRIMARY KEY REFERENCES model_providers(id) ON DELETE CASCADE,
+        value TEXT NOT NULL,
+        updatedAt INTEGER NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS agent_settings (
+        key TEXT PRIMARY KEY,
+        value TEXT NOT NULL,
+        updatedAt INTEGER NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS agent_secrets (
+        scope TEXT PRIMARY KEY,
+        value TEXT NOT NULL,
+        updatedAt INTEGER NOT NULL
+      );
+      PRAGMA user_version=15;
+    `);
+  }
+  // v15 -> v16: agent_settings JSON supports hostEdit, reranker, preferences; agent_secrets supports 'reranker-custom'.
+  db.exec('PRAGMA user_version=16;');
 }
 
 function isStringArray(value: unknown, maxItems: number, maxLen: number): boolean {
@@ -75,6 +101,66 @@ function isStringArray(value: unknown, maxItems: number, maxLen: number): boolea
     value.length <= maxItems &&
     value.every((v) => typeof v === 'string' && v.length > 0 && v.length <= maxLen)
   );
+}
+
+function validateServiceBlock(raw: unknown, label: string) {
+  if (raw === undefined) return;
+  const cfg = raw as Record<string, unknown>;
+  if (
+    !cfg ||
+    typeof cfg !== 'object' ||
+    Array.isArray(cfg) ||
+    typeof cfg.enabled !== 'boolean' ||
+    typeof cfg.source !== 'string' ||
+    !['provider', 'custom', 'ollama'].includes(cfg.source) ||
+    typeof cfg.model !== 'string' ||
+    cfg.model.length > 200 ||
+    (cfg.baseUrl !== undefined && typeof cfg.baseUrl !== 'string') ||
+    (cfg.providerId !== undefined &&
+      cfg.providerId !== null &&
+      (typeof cfg.providerId !== 'string' || cfg.providerId.length > 64)) ||
+    (cfg.cloudConsentAt !== undefined &&
+      cfg.cloudConsentAt !== null &&
+      !Number.isSafeInteger(cfg.cloudConsentAt))
+  ) {
+    throw new Error(`Agent ${label}配置格式无效。`);
+  }
+  if (typeof cfg.baseUrl === 'string' && cfg.baseUrl.trim()) {
+    validateProviderUrl(cfg.baseUrl);
+  }
+}
+
+export function validateAgentPreferences(raw: unknown) {
+  if (raw === undefined) return;
+  const prefs = raw as Record<string, unknown>;
+  if (!prefs || typeof prefs !== 'object' || Array.isArray(prefs))
+    throw new Error('Agent 工作偏好格式无效。');
+  if (typeof prefs.guidelines !== 'string' || prefs.guidelines.length > 1000)
+    throw new Error('Agent 回答守则长度不能超过 1000 字。');
+  if (!Array.isArray(prefs.conventions) || prefs.conventions.length > 30)
+    throw new Error('Agent 常用约定条目最多支持 30 条。');
+  const seen = new Set<string>();
+  const validCategories = new Set<string>(AGENT_PREFERENCE_CATEGORIES);
+  for (const item of prefs.conventions) {
+    if (!item || typeof item !== 'object' || Array.isArray(item))
+      throw new Error('Agent 常用约定条目格式无效。');
+    const obj = item as Record<string, unknown>;
+    if (
+      typeof obj.id !== 'string' ||
+      !obj.id ||
+      obj.id.length > 64 ||
+      seen.has(obj.id) ||
+      typeof obj.category !== 'string' ||
+      !validCategories.has(obj.category) ||
+      typeof obj.content !== 'string' ||
+      !obj.content.trim() ||
+      obj.content.length > 200 ||
+      !Number.isSafeInteger(obj.createdAt)
+    ) {
+      throw new Error('Agent 常用约定条目内容无效或超长。');
+    }
+    seen.add(obj.id);
+  }
 }
 
 export function validateAgentTables(db: DatabaseSync) {
@@ -149,26 +235,14 @@ export function validateAgentTables(db: DatabaseSync) {
       throw new Error('Agent 系统排除列表无效。');
     if (cfg.excludedDocumentIds !== undefined && !isStringArray(cfg.excludedDocumentIds, 5000, 128))
       throw new Error('Agent 文档排除列表无效。');
-    if (cfg.embedding !== undefined) {
-      const emb = cfg.embedding as Record<string, unknown>;
-      if (
-        !emb ||
-        typeof emb !== 'object' ||
-        Array.isArray(emb) ||
-        typeof emb.enabled !== 'boolean' ||
-        !['provider', 'custom', 'ollama'].includes(String(emb.source)) ||
-        typeof emb.model !== 'string' ||
-        emb.model.length > 200 ||
-        (emb.baseUrl !== undefined && typeof emb.baseUrl !== 'string')
-      )
-        throw new Error('Agent 向量配置格式无效。');
-      if (typeof emb.baseUrl === 'string' && emb.baseUrl.trim()) {
-        validateProviderUrl(emb.baseUrl);
-      }
-    }
+    if (cfg.authorizedSpaces !== undefined) spacePermissions(db, cfg.authorizedSpaces);
+    if (cfg.enhancedParser !== undefined) validateParser(db, cfg.enhancedParser);
+    validateServiceBlock(cfg.embedding, '向量');
+    validateServiceBlock(cfg.reranker, '重排');
+    validateAgentPreferences(cfg.preferences);
   }
   for (const row of db.prepare('SELECT scope FROM agent_secrets').all()) {
-    if (String(row.scope) !== 'embedding-custom')
+    if (!['embedding-custom', 'reranker-custom', parserSecret].includes(String(row.scope)))
       throw new Error('Agent 密钥范围无效。');
   }
 }

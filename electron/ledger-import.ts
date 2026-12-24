@@ -27,6 +27,7 @@ import {
 
 export class LocalLedgerImports {
   readonly runtime: LocalOllama;
+  private knowledgeSource?: { id: string; hash: string };
   private job: LedgerImportState | null = null;
   private parsed: ParsedLedgerFile | null = null;
   private generation: string | null = null;
@@ -79,6 +80,12 @@ export class LocalLedgerImports {
       ...source,
       text: source.text.slice(0, 1500),
     }));
+  }
+  chooseKnowledge(id: string, systemId: string) {
+    const { doc, filename } = this.store.knowledge.ledgerSource(id);
+    const result = this.choose(filename, { systemId, kind: 'all' });
+    this.knowledgeSource = { id, hash: doc.contentHash };
+    return result;
   }
   choose(filename: string, input: { systemId: string; kind: LedgerImportKind | 'all' }) {
     if (
@@ -172,6 +179,16 @@ export class LocalLedgerImports {
   }
   analyzeRemote(permission: RemoteFilePermission) {
     const job = this.current(permission?.fileId);
+    if (this.knowledgeSource) {
+      const { id, hash } = this.knowledgeSource;
+      const { doc } = this.store.knowledge.ledgerSource(id);
+      if (
+        doc.contentHash !== hash ||
+        doc.sensitivityStatus === 'pending-review' ||
+        this.store.knowledge.cache.summary(id, hash)?.status !== 'ready'
+      )
+        throw Error('文件已变化、待审或尚未完成本机预检，不能发送到远端。');
+    }
     if (
       permission?.allow !== true ||
       typeof permission.serviceRevision !== 'string' ||
@@ -420,6 +437,7 @@ export class LocalLedgerImports {
     this.changed();
   }
   clear() {
+    this.knowledgeSource = undefined;
     this.targetRevisions.clear();
     this.analysis?.abort();
     this.analysis = null;

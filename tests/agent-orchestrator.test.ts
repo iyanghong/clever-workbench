@@ -114,6 +114,7 @@ async function createHarness(options?: {
     fs.rmSync(dir, { recursive: true, force: true });
   });
 
+  await agent.updateSettings({ authorizedSpaces: { [store.knowledge.spaces.get().id]: 'all' } });
   const provider = await agent.saveProvider({
     name: '测试网关',
     protocol: 'openai-compatible',
@@ -784,4 +785,1036 @@ test('多跳防提权、审批暂停计时器防超时、Level-1 独立折叠、
       expect(payload.messages[i].role).not.toBe(payload.messages[i - 1].role);
     }
   }
+});
+
+test('Agent 工作偏好支持设置页增删改与上限校验、预算内注入提示词以及对话内审批卡片记住', async () => {
+  const { agent, seenRequests, events } = await createHarness({
+    scriptedBodies: [
+      // Turn 1: agent proposes remembering a convention, user REJECTS
+      sseOpenAI([
+        {
+          tool_calls: [
+            {
+              index: 0,
+              id: 'pref_1',
+              function: {
+                name: 'host__preferences__upsert',
+                arguments: JSON.stringify({
+                  category: '术语别名',
+                  content: '「数运」指数字运营系统',
+                }),
+              },
+            },
+          ],
+          finish: 'tool_calls',
+        },
+      ]),
+      sseOpenAI([{ content: '好的，已取消记录该偏好。', finish: 'stop' }]),
+      // Turn 2: agent proposes again, user APPROVES
+      sseOpenAI([
+        {
+          tool_calls: [
+            {
+              index: 0,
+              id: 'pref_2',
+              function: {
+                name: 'host__preferences__upsert',
+                arguments: JSON.stringify({
+                  category: '术语别名',
+                  content: '「数运」指数字运营系统',
+                }),
+              },
+            },
+          ],
+          finish: 'tool_calls',
+        },
+      ]),
+      sseOpenAI([{ content: '已记住你的术语别名。', finish: 'stop' }]),
+      // Turn 3 (brand new session): verify saved preference is injected into system prompt!
+      sseOpenAI([{ content: '已按你的偏好回复。', finish: 'stop' }]),
+    ],
+  });
+
+  // 1. Bounds validation
+  await expect(
+    agent.updateSettings({
+      preferences: { guidelines: '超'.repeat(1001), conventions: [] },
+    }),
+  ).rejects.toThrow(/1000/);
+
+  await agent.updateSettings({
+    preferences: {
+      guidelines: '生产 SQL 变更必须同时附带验证查询与回滚语句。',
+      conventions: [
+        { id: 'c1', category: '排查习惯', content: '优先核查连接池与慢查询日志', createdAt: 1 },
+      ],
+    },
+  });
+
+  const sess1 = await agent.createSession();
+
+  // 2. Reject approval card -> convention NOT saved
+  const turn1Promise = agent.sendMessage({
+    sessionId: sess1.id,
+    content: '记住数运是数字运营系统',
+  });
+  for (let i = 0; i < 60; i++) {
+    const req = events.find((e) => e.kind === 'approval-requested');
+    if (req && req.kind === 'approval-requested') {
+      await agent.respondApproval(req.card.token, false);
+      break;
+    }
+    await new Promise((r) => setTimeout(r, 10));
+  }
+  await turn1Promise;
+  expect((await agent.state()).settings.preferences.conventions).toHaveLength(1);
+
+  // 3. Approve card -> convention saved
+  const turn2Promise = agent.sendMessage({ sessionId: sess1.id, content: '还是帮我记住吧' });
+  for (let i = 0; i < 60; i++) {
+    const reqs = events.filter((e) => e.kind === 'approval-requested');
+    if (reqs.length >= 2 && reqs[1].kind === 'approval-requested') {
+      await agent.respondApproval(reqs[1].card.token, true);
+      break;
+    }
+    await new Promise((r) => setTimeout(r, 10));
+  }
+  await turn2Promise;
+  const savedPrefs = (await agent.state()).settings.preferences;
+  expect(savedPrefs.conventions).toHaveLength(2);
+  expect(savedPrefs.conventions[1].content).toBe('「数运」指数字运营系统');
+
+  // 4. New session injects both guidelines and saved conventions within 2500-char budget
+  const sess2 = await agent.createSession();
+  await agent.sendMessage({ sessionId: sess2.id, content: '查一下数运' });
+  const sysPrompt = String(seenRequests.at(-1).messages[0].content);
+  expect(sysPrompt).toContain('生产 SQL 变更必须同时附带验证查询与回滚语句');
+  expect(sysPrompt).toContain('[术语别名] 「数运」指数字运营系统');
+  expect(sysPrompt).toContain('[排查习惯] 优先核查连接池与慢查询日志');
+});
+
+test('白名单校验站内引用与去噪提示词：持久化真实来源并拦截伪造引用', async () => {
+  const { resolveCitationToken } = await import('../src/features/agent/AgentMarkdown');
+  const { store, agent, seenRequests } = await createHarness({
+    scriptedBodies: [
+      sseOpenAI([
+        {
+          tool_calls: [
+            {
+              index: 0,
+              id: 'cite_1',
+              function: {
+                name: 'host__knowledge__search',
+                arguments: JSON.stringify({ query: '解锁' }),
+              },
+            },
+          ],
+          finish: 'tool_calls',
+        },
+      ]),
+      sseOpenAI([
+        {
+          content:
+            '风险提醒：参考 [[ref:1#二、解锁步骤]]，且禁止点击伪造 [[ref:99]] 或 [[doc:不存在文档]]。',
+          finish: 'stop',
+        },
+      ]),
+    ],
+  });
+
+  const sysId = store.mutate({ type: 'system.save', name: '数字运营系统' }).createdId!;
+  const docId = store.mutate({
+    type: 'document.create',
+    context: { systemId: sysId },
+    initial: {
+      title: '被锁账号解锁',
+      markdown: '# 一、背景\n说明\n# 二、解锁步骤\n检查 top_employee。',
+      content: { type: 'doc', content: [{ type: 'paragraph' }] },
+    },
+  }).createdId!;
+  await agent.rebuildIndex();
+
+  const sess = await agent.createSession();
+  const updated = await agent.sendMessage({ sessionId: sess.id, content: '怎么解锁账号？' });
+
+  // Denoised prompt rules present
+  const sysPrompt = String(seenRequests[0].messages[0].content);
+  expect(sysPrompt).toContain('严禁在正文输出原始 UUID');
+  expect(sysPrompt).toContain('[[ref:编号]]');
+
+  // Tool output sent to model includes verified short reference legend
+  const toolMsg = seenRequests[1].messages.find((m: any) => m.role === 'tool');
+  expect(String(toolMsg.content)).toContain('[本轮可引用编号');
+  expect(String(toolMsg.content)).toContain('被锁账号解锁');
+
+  // Persisted assistant message retains verified citations across reloads
+  const reloaded = await agent.getSession(sess.id);
+  const citations = reloaded.messages[1].citations ?? [];
+  expect(citations.some((c) => c.kind === 'document' && c.objectId === docId)).toBe(true);
+  const docCit = citations.find((c) => c.kind === 'document' && c.objectId === docId)!;
+
+  // Whitelist resolution succeeds for real ref + section override, fails for hallucinated ref/doc
+  const validResolved = resolveCitationToken(`[[ref:${docCit.refKey}#二、解锁步骤]]`, citations);
+  expect(validResolved).toMatchObject({
+    citation: { kind: 'document', objectId: docId, title: '被锁账号解锁' },
+    section: '二、解锁步骤',
+  });
+  expect(resolveCitationToken('[[ref:99]]', citations)).toBeNull();
+  expect(resolveCitationToken('[[doc:不存在文档]]', citations)).toBeNull();
+  expect(updated.messages[1].citations?.length).toBeGreaterThan(0);
+});
+
+test('挂载上下文（@）支持优先聚焦与主进程「仅限所选」硬锁定（含系统文档引用与排除拦截）', async () => {
+  let ids = { sysA: '', sysB: '', docInA: '', docRef: '', docOut: '' };
+  let callIndex = 0;
+  const { store, agent, seenRequests } = await createHarness({
+    scriptedBodies: [
+      () => {
+        callIndex++;
+        return sseOpenAI([
+          {
+            tool_calls: [
+              {
+                index: 0,
+                id: 'scope_1',
+                function: {
+                  name: 'host__ledger__system-detail',
+                  arguments: JSON.stringify({ systemId: ids.sysB }),
+                },
+              },
+              {
+                index: 1,
+                id: 'scope_2',
+                function: {
+                  name: 'host__documents__get',
+                  arguments: JSON.stringify({ id: ids.docOut }),
+                },
+              },
+              {
+                index: 2,
+                id: 'scope_3',
+                function: {
+                  name: 'host__documents__get',
+                  arguments: JSON.stringify({ id: ids.docRef }),
+                },
+              },
+              {
+                index: 3,
+                id: 'scope_4',
+                function: {
+                  name: 'host__knowledge__search',
+                  arguments: JSON.stringify({ query: '数据库' }),
+                },
+              },
+            ],
+            finish: 'tool_calls',
+          },
+        ]);
+      },
+      sseOpenAI([{ content: '已完成仅限所选范围核查。', finish: 'stop' }]),
+      () =>
+        sseOpenAI([
+          {
+            tool_calls: [
+              {
+                index: 0,
+                id: 'scope_5',
+                function: {
+                  name: 'host__ledger__system-detail',
+                  arguments: JSON.stringify({ systemId: ids.sysB }),
+                },
+              },
+            ],
+            finish: 'tool_calls',
+          },
+        ]),
+      sseOpenAI([{ content: '优先聚焦下已补充查询另一系统。', finish: 'stop' }]),
+    ],
+  });
+
+  ids.sysA = store.mutate({ type: 'system.save', name: '数字运营系统' }).createdId!;
+  ids.sysB = store.mutate({ type: 'system.save', name: '独立财务系统' }).createdId!;
+  ids.docInA = store.mutate({
+    type: 'document.create',
+    context: { systemId: ids.sysA },
+    initial: {
+      title: '数运数据库说明',
+      markdown: '数字运营数据库日常检查项。',
+      content: { type: 'doc', content: [{ type: 'paragraph' }] },
+    },
+  }).createdId!;
+  ids.docRef = store.mutate({
+    type: 'document.create',
+    context: { systemId: null },
+    initial: {
+      title: '通用数据库规范',
+      markdown: '被数运服务引用的通用数据库规范。',
+      content: { type: 'doc', content: [{ type: 'paragraph' }] },
+    },
+  }).createdId!;
+  store.mutate({
+    type: 'service.save',
+    systemId: ids.sysA,
+    name: 'ops-api',
+    documentIds: [ids.docRef],
+  });
+  ids.docOut = store.mutate({
+    type: 'document.create',
+    context: { systemId: ids.sysB },
+    initial: {
+      title: '财务数据库机密手册',
+      markdown: '独立财务系统的数据库信息。',
+      content: { type: 'doc', content: [{ type: 'paragraph' }] },
+    },
+  }).createdId!;
+
+  await agent.rebuildIndex();
+  const sess = await agent.createSession();
+
+  // 1. Strict scope lock to sysA: sysB & docOut are blocked; referenced docRef & sysA hits succeed!
+  const turn1 = await agent.sendMessage({
+    sessionId: sess.id,
+    content: '帮我查数据库说明',
+    mountedContexts: [{ kind: 'system', id: ids.sysA, title: '数字运营系统' }],
+    scopeLocked: true,
+  });
+  expect(callIndex).toBe(1);
+  const tc1 = turn1.messages[1].toolCalls ?? [];
+  expect(tc1.find((t) => t.id === 'scope_1')?.status).toBe('failed');
+  expect(tc1.find((t) => t.id === 'scope_1')?.error).toMatch(/仅限所选/);
+  expect(tc1.find((t) => t.id === 'scope_2')?.status).toBe('failed');
+  expect(tc1.find((t) => t.id === 'scope_3')?.status).toBe('completed');
+  const searchOut = tc1.find((t) => t.id === 'scope_4')?.output as {
+    hits: Array<{ objectId: string }>;
+  };
+  expect(searchOut.hits.some((h) => h.objectId === ids.docOut)).toBe(false);
+  expect(searchOut.hits.some((h) => h.objectId === ids.docInA || h.objectId === ids.docRef)).toBe(
+    true,
+  );
+
+  // Persisted mountedContexts & scopeLocked survive session reload
+  const reloaded = await agent.getSession(sess.id);
+  expect(reloaded.messages[0].mountedContexts).toEqual([
+    { kind: 'system', id: ids.sysA, title: '数字运营系统' },
+  ]);
+  expect(reloaded.messages[0].scopeLocked).toBe(true);
+
+  // 2. Priority focus (scopeLocked: false): cross-system lookup to sysB succeeds!
+  const turn2 = await agent.sendMessage({
+    sessionId: sess.id,
+    content: '查不到可以跨系统查一下',
+    mountedContexts: [{ kind: 'system', id: ids.sysA, title: '数字运营系统' }],
+    scopeLocked: false,
+  });
+  const tc2 = turn2.messages[3].toolCalls ?? [];
+  expect(tc2.find((t) => t.id === 'scope_5')?.status).toBe('completed');
+  expect(JSON.stringify(seenRequests.at(-2).messages)).toContain('优先聚焦');
+});
+
+test('受控文档修订（精确/按节/追加 + 行级 Diff + 图片防损 + 乐观锁 + 单步撤销）、文档引用关联、任务追加与 hostEdit 开关', async () => {
+  let ids = {
+    sysA: '',
+    sysB: '',
+    svcA: '',
+    docMain: '',
+    docWithImg: '',
+    docOtherSys: '',
+    taskId: '',
+  };
+
+  // Pre-scripted sequential turns covering:
+  // Turn 1: replace_snippet (approved -> verified diff -> undone -> re-applied -> concurrent edit blocks undo)
+  // Turn 2: replace_section (approved)
+  // Turn 3: local image touch rejection & concurrent edit optimistic lock rejection
+  // Turn 4: host.ledger.link-document (approved + cross-system rejection) & host.tasks.append (approved without changing status)
+  const { store, broker, agent, events } = await createHarness({
+    scriptedBodies: [
+      // Turn 1: replace_snippet on docMain
+      () =>
+        sseOpenAI([
+          {
+            tool_calls: [
+              {
+                index: 0,
+                id: 'patch_1',
+                function: {
+                  name: 'host__documents__patch',
+                  arguments: JSON.stringify({
+                    id: ids.docMain,
+                    mode: 'replace_snippet',
+                    oldSnippet: 'SET islock = 1',
+                    newContent: 'SET islock = 0',
+                    reason: '修正解锁字段赋值逻辑',
+                  }),
+                },
+              },
+            ],
+            finish: 'tool_calls',
+          },
+        ]),
+      sseOpenAI([{ content: '已修正解锁语句。', finish: 'stop' }]),
+      // Turn 2: replace_section + append + image-touch rejection
+      () =>
+        sseOpenAI([
+          {
+            tool_calls: [
+              {
+                index: 0,
+                id: 'patch_sec',
+                function: {
+                  name: 'host__documents__patch',
+                  arguments: JSON.stringify({
+                    id: ids.docMain,
+                    mode: 'replace_section',
+                    sectionTitle: '二、回滚验证',
+                    newContent: '先执行 SELECT 验证影响行数，再执行 UPDATE。',
+                  }),
+                },
+              },
+              {
+                index: 1,
+                id: 'patch_img_fail',
+                function: {
+                  name: 'host__documents__patch',
+                  arguments: JSON.stringify({
+                    id: ids.docWithImg,
+                    mode: 'replace_section',
+                    sectionTitle: '一、截图步骤',
+                    newContent: '尝试覆盖带图片的章节',
+                  }),
+                },
+              },
+              {
+                index: 2,
+                id: 'patch_img_append',
+                function: {
+                  name: 'host__documents__patch',
+                  arguments: JSON.stringify({
+                    id: ids.docWithImg,
+                    mode: 'append',
+                    newContent: '## 二、补充文字说明\n仅文末追加，不破坏原有截图。',
+                  }),
+                },
+              },
+            ],
+            finish: 'tool_calls',
+          },
+        ]),
+      sseOpenAI([{ content: '已完成章节更新与安全追加。', finish: 'stop' }]),
+      // Turn 3: concurrent manual edit during pending approval -> optimistic lock blocks save!
+      () =>
+        sseOpenAI([
+          {
+            tool_calls: [
+              {
+                index: 0,
+                id: 'patch_race',
+                function: {
+                  name: 'host__documents__patch',
+                  arguments: JSON.stringify({
+                    id: ids.docMain,
+                    mode: 'append',
+                    newContent: '并发冲突测试追加',
+                  }),
+                },
+              },
+            ],
+            finish: 'tool_calls',
+          },
+        ]),
+      sseOpenAI([{ content: '检测到并发编辑，已停止覆盖。', finish: 'stop' }]),
+      // Turn 4: link-document (same sys OK, cross sys rejected) + task append (preserves title & status)
+      () =>
+        sseOpenAI([
+          {
+            tool_calls: [
+              {
+                index: 0,
+                id: 'link_ok',
+                function: {
+                  name: 'host__ledger__link-document',
+                  arguments: JSON.stringify({
+                    ownerKind: 'service',
+                    ownerId: ids.svcA,
+                    documentId: ids.docMain,
+                  }),
+                },
+              },
+              {
+                index: 1,
+                id: 'link_bad',
+                function: {
+                  name: 'host__ledger__link-document',
+                  arguments: JSON.stringify({
+                    ownerKind: 'service',
+                    ownerId: ids.svcA,
+                    documentId: ids.docOtherSys,
+                  }),
+                },
+              },
+              {
+                index: 2,
+                id: 'task_app',
+                function: {
+                  name: 'host__tasks__append',
+                  arguments: JSON.stringify({
+                    id: ids.taskId,
+                    note: '已核实 top_employee 解锁字段并补齐回滚验证 SQL。',
+                  }),
+                },
+              },
+            ],
+            finish: 'tool_calls',
+          },
+        ]),
+      sseOpenAI([{ content: '已建立文档引用并追加任务进展。', finish: 'stop' }]),
+    ],
+  });
+
+  ids.sysA = store.mutate({ type: 'system.save', name: '数字运营系统' }).createdId!;
+  ids.sysB = store.mutate({ type: 'system.save', name: '其他业务系统' }).createdId!;
+  ids.svcA = store.mutate({
+    type: 'service.save',
+    systemId: ids.sysA,
+    name: 'ops-backend',
+  }).createdId!;
+  ids.docMain = store.mutate({
+    type: 'document.create',
+    context: { systemId: ids.sysA },
+    initial: {
+      title: '被锁账号解锁',
+      markdown: '# 一、解锁语句\nUPDATE top_employee SET islock = 1;\n\n# 二、回滚验证\n待补充。',
+      content: { type: 'doc', content: [{ type: 'paragraph' }] },
+    },
+  }).createdId!;
+  // Create a real local asset file so Store.checkAssets passes when saving docWithImg
+  fs.mkdirSync(path.join(store.directory, 'assets'), { recursive: true });
+  fs.writeFileSync(path.join(store.directory, 'assets', 'shot-1.png'), Buffer.from('png'));
+  ids.docWithImg = store.mutate({
+    type: 'document.create',
+    context: { systemId: ids.sysA },
+    initial: {
+      title: '含截图操作手册',
+      markdown: '# 一、截图步骤\n请参考截图：![登录页](workbench-asset://shot-1.png)\n文字说明。',
+      content: { type: 'doc', content: [{ type: 'paragraph' }] },
+    },
+  }).createdId!;
+  ids.docOtherSys = store.mutate({
+    type: 'document.create',
+    context: { systemId: ids.sysB },
+    initial: {
+      title: '其他系统专属文档',
+      markdown: '属于 sysB',
+      content: { type: 'doc', content: [{ type: 'paragraph' }] },
+    },
+  }).createdId!;
+  ids.taskId = store.mutate({
+    type: 'task.create',
+    draft: {
+      title: '核查账号解锁 SQL',
+      projectId: null,
+      systemId: ids.sysA,
+      markdown: '初始背景描述。',
+      content: { type: 'doc', content: [{ type: 'paragraph' }] },
+    },
+  }).createdId!;
+
+  // 0. Disabling hostEdit blocks patch / link-document / task.append while keeping hostWrite (create) available
+  await agent.updateSettings({ capabilities: { hostEdit: false, hostWrite: true } });
+  const agentCaller = broker.agentCaller('workbench-chat');
+  const listedNoEdit = broker.list(agentCaller).map((a) => a.id);
+  expect(listedNoEdit).not.toContain('host.documents.patch');
+  expect(listedNoEdit).not.toContain('host.ledger.link-document');
+  expect(listedNoEdit).not.toContain('host.tasks.append');
+  expect(listedNoEdit).toContain('host.documents.create');
+  await agent.updateSettings({ capabilities: { hostEdit: true } });
+
+  const sess = await agent.createSession();
+
+  const waitForNextApproval = async (seenCount: number) => {
+    for (let i = 0; i < 80; i++) {
+      const reqs = events.filter((e) => e.kind === 'approval-requested');
+      if (reqs.length > seenCount) {
+        const last = reqs[reqs.length - 1];
+        if (last.kind === 'approval-requested') return last.card;
+      }
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    throw new Error('Timed out waiting for approval card');
+  };
+
+  // 1. Turn 1: replace_snippet -> verify diffLines -> approve -> verify saved + undo works!
+  const p1 = agent.sendMessage({ sessionId: sess.id, content: '帮我修正 SQL 写反的问题' });
+  const card1 = await waitForNextApproval(0);
+  expect(card1.diffLines?.some((l) => l.kind === 'del' && l.text.includes('SET islock = 1'))).toBe(
+    true,
+  );
+  expect(card1.diffLines?.some((l) => l.kind === 'add' && l.text.includes('SET islock = 0'))).toBe(
+    true,
+  );
+  await agent.respondApproval(card1.token, true);
+  const s1 = await p1;
+  expect(store.document(ids.docMain).markdown).toContain('SET islock = 0');
+  const appliedCard = s1.messages[1].approvals?.find((c) => c.token === card1.token);
+  expect(appliedCard?.undo?.status).toBe('available');
+
+  // Undo restores previous Markdown cleanly and marks card undone!
+  const afterUndo = await agent.undoDocumentPatch(sess.id, card1.token);
+  expect(store.document(ids.docMain).markdown).toContain('SET islock = 1');
+  expect(afterUndo.messages[1].approvals?.find((c) => c.token === card1.token)?.undo?.status).toBe(
+    'undone',
+  );
+  // Calling undo twice is rejected
+  await expect(agent.undoDocumentPatch(sess.id, card1.token)).rejects.toThrow(/已经撤销/);
+
+  // 2. Turn 2: replace_section succeeds, image-touching section is blocked BEFORE approval, append to image doc preserves image!
+  const approvalsBeforeT2 = events.filter((e) => e.kind === 'approval-requested').length;
+  const p2 = agent.sendMessage({ sessionId: sess.id, content: '更新回滚验证并补充手册' });
+  const cardSec = await waitForNextApproval(approvalsBeforeT2);
+  await agent.respondApproval(cardSec.token, true);
+  const cardImgAppend = await waitForNextApproval(approvalsBeforeT2 + 1);
+  await agent.respondApproval(cardImgAppend.token, true);
+  const s2 = await p2;
+  const t2Calls = s2.messages[3].toolCalls ?? [];
+  expect(t2Calls.find((c) => c.id === 'patch_sec')?.status).toBe('completed');
+  expect(t2Calls.find((c) => c.id === 'patch_img_fail')?.status).toBe('failed');
+  expect(t2Calls.find((c) => c.id === 'patch_img_fail')?.error).toMatch(/本地图片/);
+  expect(t2Calls.find((c) => c.id === 'patch_img_append')?.status).toBe('completed');
+  expect(store.document(ids.docMain).markdown).toContain('先执行 SELECT 验证影响行数');
+  expect(store.document(ids.docWithImg).markdown).toContain('workbench-asset://shot-1.png');
+  expect(store.document(ids.docWithImg).markdown).toContain('补充文字说明');
+
+  // If user manually edits docMain AFTER patch_sec, undoing patch_sec MUST be blocked by optimistic lock!
+  await new Promise((r) => setTimeout(r, 5));
+  const curDocMain = store.document(ids.docMain);
+  store.mutate({
+    type: 'document.edit',
+    id: curDocMain.id,
+    title: curDocMain.title,
+    markdown: curDocMain.markdown + '\n人工手工补充的一行。',
+    content: curDocMain.content,
+    projectId: curDocMain.projectId,
+    systemId: curDocMain.systemId,
+    environmentId: curDocMain.environmentId,
+    resourceId: curDocMain.resourceId,
+  });
+  await expect(agent.undoDocumentPatch(sess.id, cardSec.token)).rejects.toThrow(
+    /再次修改|禁止自动撤销/,
+  );
+
+  // 3. Turn 3: concurrent manual edit while approval is pending -> optimistic lock rejects save!
+  const approvalsBeforeT3 = events.filter((e) => e.kind === 'approval-requested').length;
+  const p3 = agent.sendMessage({ sessionId: sess.id, content: '帮我再追加一段' });
+  const cardRace = await waitForNextApproval(approvalsBeforeT3);
+  await new Promise((r) => setTimeout(r, 5));
+  const curBeforeApprove = store.document(ids.docMain);
+  store.mutate({
+    type: 'document.edit',
+    id: curBeforeApprove.id,
+    title: curBeforeApprove.title,
+    markdown: curBeforeApprove.markdown + '\n待确认期间用户的手改内容。',
+    content: curBeforeApprove.content,
+    projectId: curBeforeApprove.projectId,
+    systemId: curBeforeApprove.systemId,
+    environmentId: curBeforeApprove.environmentId,
+    resourceId: curBeforeApprove.resourceId,
+  });
+  await agent.respondApproval(cardRace.token, true);
+  const s3 = await p3;
+  expect(s3.messages[5].toolCalls?.[0]?.status).toBe('failed');
+  expect(s3.messages[5].toolCalls?.[0]?.error).toMatch(/手动修改|拦截/);
+  expect(store.document(ids.docMain).markdown).toContain('待确认期间用户的手改内容');
+  expect(store.document(ids.docMain).markdown).not.toContain('并发冲突测试追加');
+
+  // 4. Turn 4: link-document (same sys OK, cross sys blocked by ADR 0013) + task append preserves status & title!
+  const approvalsBeforeT4 = events.filter((e) => e.kind === 'approval-requested').length;
+  const p4 = agent.sendMessage({ sessionId: sess.id, content: '关联文档并追加任务进展' });
+  const cardLink = await waitForNextApproval(approvalsBeforeT4);
+  await agent.respondApproval(cardLink.token, true);
+  const cardTask = await waitForNextApproval(approvalsBeforeT4 + 1);
+  await agent.respondApproval(cardTask.token, true);
+  const s4 = await p4;
+  const t4Calls = s4.messages[7].toolCalls ?? [];
+  expect(t4Calls.find((c) => c.id === 'link_ok')?.status).toBe('completed');
+  expect(t4Calls.find((c) => c.id === 'link_bad')?.status).toBe('failed');
+  expect(t4Calls.find((c) => c.id === 'link_bad')?.error).toMatch(/ADR 0013|本系统/);
+  expect(t4Calls.find((c) => c.id === 'task_app')?.status).toBe('completed');
+
+  const svcUpdated = store.snapshot().services.find((s) => s.id === ids.svcA);
+  expect(svcUpdated?.documentIds).toContain(ids.docMain);
+  const taskUpdated = store.task(ids.taskId);
+  expect(taskUpdated.title).toBe('核查账号解锁 SQL');
+  expect(taskUpdated.completedAt).toBeNull();
+  expect(taskUpdated.markdown).toContain('初始背景描述');
+  expect(taskUpdated.markdown).toContain('已核实 top_employee 解锁字段');
+});
+
+test('边界回归：偏好上限与 2500 字预算截断、零工具轮次无伪造引用、系统排除挂载拦截、残缺图片语法拒改与删对象审批报错', async () => {
+  let ids = { sysExcl: '', docExcl: '', docImg: '', svcDel: '', docNormal: '' };
+  const { store, agent, seenRequests, events } = await createHarness({
+    scriptedBodies: [
+      // Turn 1: zero-tool response with mounted doc -> must NOT leak fake citations!
+      sseOpenAI([{ content: '直接基于已有常识回复。', finish: 'stop' }]),
+      // Turn 2: broken image syntax patch rejected before approval + link-document against deleted service fails post-approval
+      () =>
+        sseOpenAI([
+          {
+            tool_calls: [
+              {
+                index: 0,
+                id: 'img_broken',
+                function: {
+                  name: 'host__documents__patch',
+                  arguments: JSON.stringify({
+                    id: ids.docImg,
+                    mode: 'replace_snippet',
+                    oldSnippet: '旧文本',
+                    newContent: '尝试破坏 ![残缺](workbench-asset://shot-x.png',
+                  }),
+                },
+              },
+              {
+                index: 1,
+                id: 'link_deleted_svc',
+                function: {
+                  name: 'host__ledger__link-document',
+                  arguments: JSON.stringify({
+                    ownerKind: 'service',
+                    ownerId: ids.svcDel,
+                    documentId: ids.docNormal,
+                  }),
+                },
+              },
+            ],
+            finish: 'tool_calls',
+          },
+        ]),
+      sseOpenAI([{ content: '处理完成。', finish: 'stop' }]),
+    ],
+  });
+
+  // 1. Convention caps: >30 items and >200 chars rejected; 2500-char prompt budget truncates gracefully
+  await expect(
+    agent.updateSettings({
+      preferences: {
+        guidelines: '',
+        conventions: Array.from({ length: 31 }, (_, i) => ({
+          id: `c-${i}`,
+          category: '通用约定' as const,
+          content: `条目 ${i}`,
+          createdAt: i,
+        })),
+      },
+    }),
+  ).rejects.toThrow(/30/);
+  await expect(
+    agent.updateSettings({
+      preferences: {
+        guidelines: '',
+        conventions: [
+          { id: 'too-long', category: '通用约定', content: '长'.repeat(201), createdAt: 1 },
+        ],
+      },
+    }),
+  ).rejects.toThrow(/200|超长/);
+
+  await agent.updateSettings({
+    preferences: {
+      guidelines: '守'.repeat(900),
+      conventions: Array.from({ length: 20 }, (_, i) => ({
+        id: `b-${i}`,
+        category: '排查习惯' as const,
+        content: `习惯${i}_` + '细'.repeat(160),
+        createdAt: i + 1,
+      })),
+    },
+  });
+
+  ids.sysExcl = store.mutate({ type: 'system.save', name: '敏感系统' }).createdId!;
+  ids.docExcl = store.mutate({
+    type: 'document.create',
+    context: { systemId: ids.sysExcl },
+    initial: {
+      title: '敏感系统文档',
+      markdown: '敏感内容',
+      content: { type: 'doc', content: [{ type: 'paragraph' }] },
+    },
+  }).createdId!;
+  await agent.setExcluded('system', ids.sysExcl, true);
+
+  const sysOk = store.mutate({ type: 'system.save', name: '普通系统' }).createdId!;
+  ids.svcDel = store.mutate({
+    type: 'service.save',
+    systemId: sysOk,
+    name: 'temp-svc',
+  }).createdId!;
+  ids.docNormal = store.mutate({
+    type: 'document.create',
+    context: { systemId: sysOk },
+    initial: {
+      title: '普通运行手册',
+      markdown: '# 一、概述\n正文。',
+      content: { type: 'doc', content: [{ type: 'paragraph' }] },
+    },
+  }).createdId!;
+  fs.mkdirSync(path.join(store.directory, 'assets'), { recursive: true });
+  fs.writeFileSync(path.join(store.directory, 'assets', 'shot-x.png'), Buffer.from('png'));
+  ids.docImg = store.mutate({
+    type: 'document.create',
+    context: { systemId: sysOk },
+    initial: {
+      title: '图片校验文档',
+      markdown: '旧文本\n![原图](workbench-asset://shot-x.png)',
+      content: { type: 'doc', content: [{ type: 'paragraph' }] },
+    },
+  }).createdId!;
+
+  const sess = await agent.createSession();
+
+  // 2. scopeLocked with ONLY a doc belonging to an excluded system MUST throw instead of unlocking!
+  await expect(
+    agent.sendMessage({
+      sessionId: sess.id,
+      content: '读敏感系统文档',
+      mountedContexts: [{ kind: 'document', id: ids.docExcl, title: '敏感系统文档' }],
+      scopeLocked: true,
+    }),
+  ).rejects.toThrow(/禁止|范围锁定/);
+
+  // 3. Zero-tool turn does NOT emit fake citations & system prompt respects 2500-char preference budget
+  const turn1 = await agent.sendMessage({
+    sessionId: sess.id,
+    content: '直接回答',
+    mountedContexts: [{ kind: 'document', id: ids.docNormal, title: '普通运行手册' }],
+    scopeLocked: false,
+  });
+  expect(turn1.messages[1].citations ?? []).toHaveLength(0);
+  const sysPrompt = String(seenRequests[0].messages[0].content);
+  expect(sysPrompt).toContain('【用户工作偏好与常用约定');
+  expect(sysPrompt).toContain('习惯0_');
+  expect(sysPrompt).not.toContain('习惯19_');
+
+  // 4. Turn 2: broken image syntax rejected; deleting service mid-approval fails card cleanly with card.error!
+  const p2 = agent.sendMessage({ sessionId: sess.id, content: '尝试修图并关联服务' });
+  let linkToken = '';
+  for (let i = 0; i < 80; i++) {
+    const req = events.find((e) => e.kind === 'approval-requested');
+    if (req && req.kind === 'approval-requested') {
+      linkToken = req.card.token;
+      break;
+    }
+    await new Promise((r) => setTimeout(r, 10));
+  }
+  expect(linkToken).toBeTruthy();
+  store.mutate({ type: 'service.delete', id: ids.svcDel });
+  await agent.respondApproval(linkToken, true);
+  const turn2 = await p2;
+  const calls2 = turn2.messages[3].toolCalls ?? [];
+  expect(calls2.find((c) => c.id === 'img_broken')?.status).toBe('failed');
+  expect(calls2.find((c) => c.id === 'img_broken')?.error).toMatch(/本地图片|本地附件/);
+  expect(calls2.find((c) => c.id === 'link_deleted_svc')?.status).toBe('failed');
+  const failedCard = turn2.messages[3].approvals?.find((a) => a.token === linkToken);
+  expect(failedCard?.status).toBe('approved');
+  expect(failedCard?.error).toMatch(/已被删除|不存在/);
+});
+
+test('挂载目录仅限所选，按类型和标签过滤，文件引用只能直达本轮读到的真实位置', async () => {
+  const { resolveCitationToken } = await import('../src/features/agent/AgentMarkdown');
+  const { samples } = await import('./fixtures/knowledge-samples');
+  const ids: string[] = [];
+  const { agent, store, broker, seenRequests } = await createHarness({
+    scriptedBodies: [
+      () =>
+        sseOpenAI([
+          {
+            tool_calls: [
+              {
+                index: 0,
+                id: 'scope_list',
+                function: { name: 'host__documents__list', arguments: '{}' },
+              },
+              ...ids.map((id, i) => ({
+                index: i + 1,
+                id: 'file_' + i,
+                function: {
+                  name: 'host__documents__read-section',
+                  arguments: JSON.stringify({ id, sectionIndex: i === 3 ? 0 : 1 }),
+                },
+              })),
+              {
+                index: 5,
+                id: 'scope_search',
+                function: {
+                  name: 'host__knowledge__search',
+                  arguments: JSON.stringify({ query: 'Rollback playbook' }),
+                },
+              },
+            ],
+            finish: 'tool_calls',
+          },
+        ]),
+      sseOpenAI([{ content: '见 [[ref:1#第 2 页]]、[[ref:1#第 77 页]]', finish: 'stop' }]),
+    ],
+  });
+  const kb = store.knowledge,
+    spaceId = kb.spaces.get().id,
+    root = kb.spaces.root(spaceId);
+  await samples(path.join(root, '交付'));
+  fs.mkdirSync(path.join(root, '交付2'));
+  fs.writeFileSync(path.join(root, '交付2', '机密.md'), 'Rollback playbook OUT_OF_SCOPE');
+  await kb.refresh();
+  await kb.parsePending();
+  const find = (name: string) => store.snapshot().documents.find((d) => d.relativePath === name)!;
+  const pdf = find('交付/备份.pdf');
+  store.mutate({ ...pdf, type: 'document.properties', tags: ['交付物'] });
+  ids.push(pdf.id, find('交付/配置.xlsx').id, find('交付/演示.pptx').id, find('交付2/机密.md').id);
+  const caller = broker.agentCaller('workbench-chat');
+  const listed = await broker.invoke(caller, 'host.documents.list', {
+    spaceId,
+    directory: '交付',
+    mediaKind: 'pdf',
+    tag: '交付物',
+  });
+  expect(listed).toMatchObject([{ id: pdf.id, relativePath: '交付/备份.pdf', tags: ['交付物'] }]);
+  const sheet = (await broker.invoke(caller, 'host.documents.outline', { id: ids[1] })) as any;
+  expect(sheet.sections[1].locator.anchor).toBe('资源池');
+  const session = await agent.createSession();
+  const run = await agent.sendMessage({
+    sessionId: session.id,
+    content: '检查这三份文件',
+    scopeLocked: true,
+    mountedContexts: [{ kind: 'directory', id: spaceId + '/交付', title: '交付' }],
+  });
+  const calls = run.messages.at(-1)?.toolCalls!;
+  expect(calls.find((t) => t.id === 'file_3')?.error).toMatch(/仅限所选/);
+  expect(JSON.stringify(seenRequests[1])).not.toMatch(
+    /OUT_OF_SCOPE|机密\.md|fictional-test-marker/,
+  );
+  const citations = (await agent.getSession(session.id)).messages.at(-1)!.citations!;
+  for (const [index, anchor] of ['2', '资源池', '2'].entries()) {
+    const ref = citations.find((c) => c.objectId === ids[index])!;
+    expect(ref.locations).toContainEqual(expect.objectContaining({ anchor }));
+    const valid = resolveCitationToken(
+      '[[ref:' + ref.refKey + '#' + ref.locations![0].label + ']]',
+      citations,
+    );
+    expect(valid?.citation.locator?.anchor).toBe(anchor);
+    expect(resolveCitationToken('[[ref:' + ref.refKey + '#第 77 页]]', citations)).toBeNull();
+  }
+  expect(citations.some((c) => c.objectId === ids[3])).toBe(false);
+  await agent.updateSettings({ authorizedSpaces: {} });
+  await expect(
+    agent.sendMessage({
+      sessionId: session.id,
+      content: '继续',
+      scopeLocked: true,
+      mountedContexts: [{ kind: 'space', id: spaceId, title: '已撤销' }],
+    }),
+  ).rejects.toThrow();
+  await agent.sendMessage({ sessionId: session.id, content: '开始新任务' });
+  expect(JSON.stringify(seenRequests.at(-1))).not.toContain('speaker-note-bravo');
+});
+
+test('文件资料拒写，原生笔记保护相对图片、磁盘版本和单步撤销，用户确认目标目录后沉淀', async () => {
+  const actions: Array<{ name: string; args: Record<string, unknown> }> = [];
+  const scripted = Array.from({ length: 8 }, (_, i) => [
+    () =>
+      sseOpenAI([
+        {
+          tool_calls: [
+            {
+              index: 0,
+              id: 'disk_' + i,
+              function: { name: actions[i].name, arguments: JSON.stringify(actions[i].args) },
+            },
+          ],
+          finish: 'tool_calls',
+        },
+      ]),
+    sseOpenAI([{ content: '本轮结束', finish: 'stop' }]),
+  ]).flat();
+  const { store, agent, events } = await createHarness({ scriptedBodies: scripted });
+  const kb = store.knowledge,
+    space = kb.spaces.get(),
+    root = kb.spaces.root(space.id);
+  const note = path.join(root, '图文.md');
+  fs.writeFileSync(note, '# 流程\n![图](./assets/detail.png)\n排查第一步');
+  fs.writeFileSync(path.join(root, '纯文本.txt'), '流程一\n流程二');
+  fs.mkdirSync(path.join(root, '归档'));
+  const { pdfFixture } = await import('./fixtures/knowledge-samples');
+  fs.writeFileSync(path.join(root, '手册.pdf'), pdfFixture());
+  await kb.refresh();
+  await kb.parsePending();
+  const find = (name: string) => store.snapshot().documents.find((d) => d.relativePath === name)!;
+  const id = find('图文.md').id,
+    txt = find('纯文本.txt').id;
+  const patch = (args: Record<string, unknown>) => ({
+    name: 'host__documents__patch',
+    args: { id, mode: 'append', newContent: '已验证', ...args },
+  });
+  actions.push(
+    patch({ id: find('手册.pdf').id }),
+    patch({ mode: 'replace_snippet', oldSnippet: 'detail.png' }),
+    patch({}),
+    patch({ id: txt }),
+    patch({ id: txt }),
+    { name: 'host__documents__create', args: { title: '综合沉淀', markdown: '跨文档合并的要点' } },
+    patch({}),
+    patch({}),
+  );
+  const session = await agent.createSession();
+  async function run(
+    allow = false,
+    modify?: () => void,
+    target?: { spaceId: string; directory: string },
+  ) {
+    const prior = events.length;
+    let completed = false;
+    const pending = agent
+      .sendMessage({ sessionId: session.id, content: '请处理资料' })
+      .finally(() => (completed = true));
+    let card: import('../src/agent-types').AgentApprovalCard | undefined;
+    for (let i = 0; i < 300 && !completed; i++) {
+      const event = events.slice(prior).find((e) => e.kind === 'approval-requested');
+      if (event?.kind === 'approval-requested') {
+        card = event.card;
+        modify?.();
+        await agent.respondApproval(card.token, allow, target);
+        break;
+      }
+      await new Promise((r) => setTimeout(r, 5));
+    }
+    const output = await pending;
+    return { card, result: output.messages.at(-1)!.toolCalls![0] };
+  }
+  expect((await run()).result.error).toMatch(/只读|原生笔记/);
+  expect((await run()).result.error).toMatch(/图片/);
+  const stale = await run(true, () => {
+    fs.writeFileSync(note, '外部修改');
+  });
+  expect(stale.card?.subject).toContain('图文.md');
+  expect(stale.result.error).toMatch(/修改|变化/);
+  expect(fs.readFileSync(note, 'utf8')).toBe('外部修改');
+  const applied = await run(true);
+  expect(applied.result.status).toBe('completed');
+  expect(fs.readFileSync(path.join(root, '纯文本.txt'), 'utf8')).toContain('已验证');
+  await agent.undoDocumentPatch(session.id, applied.card!.token);
+  expect(fs.readFileSync(path.join(root, '纯文本.txt'), 'utf8')).toBe('流程一\n流程二');
+  const revised = await run(true);
+  fs.writeFileSync(path.join(root, '纯文本.txt'), '并发版本');
+  await expect(agent.undoDocumentPatch(session.id, revised.card!.token)).rejects.toThrow(
+    /修改|版本|变化/,
+  );
+  const created = await run(true, undefined, { spaceId: space.id, directory: '归档' });
+  expect(created.result.status).toBe('completed');
+  expect(fs.readFileSync(path.join(root, '归档', '综合沉淀.md'), 'utf8')).toContain(
+    '跨文档合并的要点',
+  );
+  kb.configure(space.id, space.name, 'read-only', true);
+  await kb.refresh();
+  await kb.parsePending();
+  expect((await run()).result.error).toMatch(/只读/);
+  kb.configure(space.id, space.name, 'read-write', true);
+  await agent.updateSettings({ authorizedSpaces: {} });
+  expect((await run()).card).toBeUndefined();
 });

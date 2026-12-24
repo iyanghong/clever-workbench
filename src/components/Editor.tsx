@@ -20,7 +20,9 @@ export function Editor({
   readOnly = false,
   pendingRef,
   flushRef,
+  note,
 }: {
+  note?: { id: string; resourceBase?: string };
   markdown: string;
   onChange: (content: JSONContent, markdown: string) => void;
   onError: (message: string) => void;
@@ -29,7 +31,7 @@ export function Editor({
   flushRef: React.MutableRefObject<() => void>;
 }) {
   const [initial] = useState(() => {
-    const reason = markdownSourceReason(markdown);
+    const reason = markdownSourceReason(markdown, !!note);
     return { mode: reason ? ('source' as const) : ('rich' as const), reason };
   });
   const [mode, setMode] = useState(initial.mode),
@@ -92,7 +94,7 @@ export function Editor({
       await pendingRef.current;
       flushRef.current();
       if (next === 'rich') {
-        const reason = markdownSourceReason(latest.current);
+        const reason = markdownSourceReason(latest.current, !!note);
         if (reason) return setNotice(reason);
       }
       setNotice('');
@@ -168,7 +170,11 @@ export function Editor({
           try {
             if (file.size > 20 * 1024 * 1024) throw new Error('单张图片不能超过 20 MB');
             assets.push(
-              await window.desktop.importImage(new Uint8Array(await file.arrayBuffer()), file.name),
+              await window.desktop.importImage(
+                new Uint8Array(await file.arrayBuffer()),
+                file.name,
+                note?.id,
+              ),
             );
           } catch (cause) {
             errors.push(`${file.name}：${cause instanceof Error ? cause.message : String(cause)}`);
@@ -226,6 +232,7 @@ export function Editor({
         hljs: { enable: false },
         theme: { current: '' },
         markdown: {
+          linkBase: note?.resourceBase ?? '',
           autoSpace: false,
           fixTermTypo: false,
           sanitize: true,
@@ -323,7 +330,7 @@ export function Editor({
       }
       const text = event.clipboardData?.getData('text/plain') ?? '';
       if (!text) return;
-      const reason = markdownSourceReason(text);
+      const reason = markdownSourceReason(text, !!note);
       if (reason) {
         captureRef.current();
         changed(`${latest.current}${latest.current ? '\n\n' : ''}${text}`, emptyContent());
@@ -348,7 +355,7 @@ export function Editor({
         return;
       }
       const image = target.closest('img');
-      if (image?.src.startsWith('workbench-asset://image/')) setPreview(image.src);
+      if (image?.src.startsWith('workbench-asset://')) setPreview(image.src);
       const link = target.closest('a');
       if (link) {
         event.preventDefault();
@@ -411,7 +418,7 @@ export function Editor({
           aria-label="插入图片"
           title="插入图片"
           onMouseDown={(event) => event.preventDefault()}
-          onClick={() => void track(insertImages(() => window.desktop.chooseImages()))}
+          onClick={() => void track(insertImages(() => window.desktop.chooseImages(note?.id)))}
           disabled={readOnly || importing || (mode === 'rich' && !ready)}
         >
           <ImageIcon size={17} />

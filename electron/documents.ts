@@ -1,3 +1,5 @@
+import type { KnowledgeLibrary } from './knowledge/library';
+import { textFile } from '../src/knowledge-types';
 import { documentRefOwners } from './ledger-details';
 import { randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
@@ -34,30 +36,81 @@ export class Documents {
   constructor(
     private db: DatabaseSync,
     private ledger: Ledger,
+    private knowledge: KnowledgeLibrary,
     private validate: (value: DocumentEdit) => void,
   ) {}
-  snapshot() {
-    return this.db
+  private summaries(id?: string) {
+    const rows = this.db
       .prepare(
-        'SELECT id,title,projectId,systemId,environmentId,resourceId,createdAt,updatedAt,deletedAt FROM documents ORDER BY updatedAt DESC,rowid DESC',
+        `SELECT id,title,projectId,systemId,environmentId,resourceId,createdAt,updatedAt,deletedAt,
+      spaceId,relativePath,mediaKind,extension,mimeType,contentHash,fileSize,fileMtime,missingAt,sensitivityStatus,
+      sensitivityFindingsJson,scanSuspected,enhancedParseMode,
+      (SELECT json_group_array(name) FROM document_tag_links l JOIN document_tags t ON l.tagId=t.id WHERE l.documentId=d.id) AS tags
+      FROM documents d ${id === undefined ? '' : 'WHERE id=?'} ORDER BY updatedAt DESC,rowid DESC`,
       )
-      .all() as unknown as DocumentSummary[];
+      .all(...(id === undefined ? [] : [id]));
+    return rows.map(({ sensitivityFindingsJson, ...row }) => ({
+      ...row,
+      scanSuspected: !!row.scanSuspected,
+      sensitivityFindings: JSON.parse(String(sensitivityFindingsJson)),
+      tags: JSON.parse(String(row.tags)),
+    })) as unknown as DocumentSummary[];
+  }
+  snapshot() {
+    return this.summaries();
+  }
+  summary(id: string) {
+    if (typeof id !== 'string' || !id || id.length > 100) throw new Error('文档标识无效。');
+    const doc = this.summaries(id)[0];
+    if (!doc) throw new Error('文档不存在。');
+    return doc;
   }
   get(id: string): DocumentRecord {
-    if (typeof id !== 'string' || id.length > 100) throw new Error('文档标识无效。');
-    const row = this.db.prepare('SELECT * FROM documents WHERE id=?').get(id);
-    if (!row) throw new Error('文档不存在。');
-    return { ...row, content: JSON.parse(row.content as string) } as DocumentRecord;
+    const doc = this.summary(id);
+    if (!doc.spaceId) {
+      const row = this.db.prepare('SELECT content,markdown FROM documents WHERE id=?').get(id)!;
+      return { ...doc, markdown: String(row.markdown), content: JSON.parse(String(row.content)) };
+    }
+    const record: DocumentRecord = {
+      ...doc,
+      content: emptyContent(),
+      markdown: '',
+      resourceBase: `workbench-asset://knowledge/${this.knowledge.storage.split(/[\\/]/).at(-1)}/${encodeURIComponent(id)}/`,
+    };
+    if (!doc.missingAt && textFile(doc.extension)) {
+      try {
+        return { ...record, ...this.knowledge.readNote(doc) };
+      } catch (cause) {
+        record.fileError = cause instanceof Error ? cause.message : '文件读取失败。';
+      }
+    }
+    return record;
+  }
+  searchMatches(query: string) {
+    if (typeof query !== 'string' || query.length > 1000) throw new Error('查询内容无效或过长。');
+    const term = query.toLowerCase().trim();
+    const hits = this.knowledge.cache.search(query);
+    const legacy = new Set(
+      this.db
+        .prepare('SELECT id FROM documents WHERE spaceId IS NULL AND instr(lower(markdown),?)>0')
+        .all(term)
+        .map((row) => String(row.id)),
+    );
+    return this.snapshot()
+      .filter(
+        (row) =>
+          row.deletedAt === null &&
+          (legacy.has(row.id) ||
+            hits.has(row.id) ||
+            [row.title, row.relativePath, ...(row.tags ?? [])]
+              .join(' ')
+              .toLowerCase()
+              .includes(term)),
+      )
+      .map((d) => hits.get(d.id) ?? { id: d.id, snippet: '' });
   }
   search(query: string) {
-    if (typeof query !== 'string' || query.length > 1000) throw new Error('查询内容无效或过长。');
-    const pattern = `%${query.replace(/[\\%_]/g, '\\$&')}%`;
-    return this.db
-      .prepare(
-        "SELECT id FROM documents WHERE deletedAt IS NULL AND (title LIKE ? ESCAPE '\\' OR markdown LIKE ? ESCAPE '\\') ORDER BY updatedAt DESC",
-      )
-      .all(pattern, pattern)
-      .map((row) => String(row.id));
+    return this.searchMatches(query).map((match) => match.id);
   }
   mutate(command: DocumentCommand, now: number): string | undefined {
     if (command.type === 'document.create') {
@@ -78,12 +131,14 @@ export class Documents {
       this.validate(value);
       const id = randomUUID();
       this.db
-        .prepare('INSERT INTO documents VALUES(?,?,?,?,?,?,?,?,?,?,?)')
+        .prepare(
+          'INSERT INTO documents(id,title,markdown,content,projectId,systemId,environmentId,resourceId,createdAt,updatedAt,deletedAt) VALUES(?,?,?,?,?,?,?,?,?,?,?)',
+        )
         .run(
           id,
           value.title.trim(),
-          value.markdown,
-          JSON.stringify(value.content),
+          '',
+          '',
           projectId,
           context.systemId,
           context.environmentId,
@@ -92,12 +147,19 @@ export class Documents {
           now,
           null,
         );
+      this.knowledge.setTags(id, command.tags);
+      this.knowledge.createNote(id, value.title, value.markdown, command, now);
       return id;
     }
-    const old = this.get(command.id);
-    if (command.type === 'document.edit') {
+    const old = this.summary(command.id);
+    if (command.type === 'document.edit' || command.type === 'document.properties') {
       if (old.deletedAt !== null) throw new Error('请先恢复文档。');
-      this.validate(command);
+      if (!old.spaceId) throw Error('历史文档仅供查看，请先迁出到知识空间。');
+      this.validate({
+        ...command,
+        markdown: command.type === 'document.edit' ? command.markdown : '',
+        content: emptyContent(),
+      });
       const context = this.ledger.resolveContext(
         command,
         command.systemId === old.systemId &&
@@ -111,20 +173,29 @@ export class Documents {
         ...this.db
           .prepare('SELECT systemId,name FROM operations WHERE documentId=?')
           .all(old.id)
-          .filter((r) => r.systemId !== context.systemId),
+          .filter(
+            (r) =>
+              (old.systemId !== null || context.systemId !== null) &&
+              r.systemId !== context.systemId,
+          ),
       );
       if (invalidRefs.length)
         throw new Error(
           `文档仍被 ${invalidRefs.map((r) => r.name).join('、')} 引用，请先解除关联再调整归属。`,
         );
+      this.knowledge.setTags(old.id, command.tags);
+      if (command.type === 'document.edit') {
+        if (!textFile(old.extension)) throw Error('文件资料只读。');
+        this.knowledge.writeNote(old, command.markdown, command, now);
+        if (!old.title) this.knowledge.nameNewNote(old.id, command.title);
+      }
       this.db
         .prepare(
-          'UPDATE documents SET title=?,markdown=?,content=?,projectId=?,systemId=?,environmentId=?,resourceId=?,updatedAt=? WHERE id=?',
+          'UPDATE documents SET title=?,projectId=?,systemId=?,environmentId=?,resourceId=?,updatedAt=? WHERE id=?',
         )
         .run(
           command.title.trim(),
-          command.markdown,
-          JSON.stringify(command.content),
+
           command.projectId,
           context.systemId,
           context.environmentId,
@@ -138,10 +209,12 @@ export class Documents {
         throw new Error(`文档仍被 ${refs.map((r) => r.name).join('、')} 引用，请先解除关联。`);
       if (this.db.prepare('SELECT 1 FROM operations WHERE documentId=?').get(old.id))
         throw new Error('文档仍被运维记录引用，请先解除关联。');
+      if (old.spaceId) throw Error('请从知识库使用系统废纸篓。');
       this.db
         .prepare('UPDATE documents SET deletedAt=? WHERE id=?')
         .run(old.deletedAt ?? now, old.id);
-    } else if (command.type === 'document.restore') {
+    } else if (old.spaceId) throw Error('请从知识库使用系统废纸篓。');
+    else if (command.type === 'document.restore') {
       this.db.prepare('UPDATE documents SET deletedAt=NULL WHERE id=?').run(old.id);
     } else if (command.type === 'document.purge') {
       if (old.deletedAt === null) throw new Error('请先移入回收站。');

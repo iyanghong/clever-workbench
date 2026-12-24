@@ -81,7 +81,7 @@ require(${JSON.stringify(path.resolve('dist-electron/main.cjs'))});
         unlocked: false,
       });
       expect(await app.evaluate(() => (globalThis as any).keychainCalls)).toEqual([]);
-      for (const name of ['台账', '工作任务', '文档', '设置'])
+      for (const name of ['台账', '工作任务', '知识库', '设置'])
         await page.getByRole('menuitem', { name, exact: true }).click();
       if (restart) {
         await page.evaluate(() => window.desktop.unlockVault('fixture-no-keychain-master'));

@@ -6,6 +6,7 @@ import { Vault } from '../electron/vault';
 import { Backups } from '../electron/backup';
 import { Store } from '../electron/store';
 import { ExportFiles } from '../electron/export-files';
+import { legacyDocument } from './fixtures/legacy-documents';
 import { emptyContent } from '../src/domain';
 const stores: Store[] = [],
   roots: string[] = [];
@@ -21,7 +22,7 @@ afterEach(() => {
   for (const root of roots.splice(0)) fs.rmSync(root, { recursive: true, force: true });
 });
 
-test('单篇导出处理未命名文档、保留文件名和不支持的格式，回收站文档恢复后可导出', async () => {
+test('单篇导出处理未命名文档、保留文件名和不支持的格式，原文件重新出现后可导出', async () => {
   const store = open();
   const files = new ExportFiles(store);
   const id = store.mutate({ type: 'document.create' }).createdId!;
@@ -39,10 +40,13 @@ test('单篇导出处理未命名文档、保留文件名和不支持的格式�
     markdown: '已恢复正文',
   });
   expect(files.documentFilename(id, 'docx')).toBe('_CON.txt.docx');
-  store.mutate({ type: 'document.delete', id });
-  await expect(write()).rejects.toThrow('恢复文档');
+  const { filename } = store.knowledge.file(id);
+  fs.renameSync(filename, filename + '.bak');
+  await store.knowledge.refresh();
+  await expect(write()).rejects.toThrow(/失联|重新定位/);
   expect(fs.readFileSync(target, 'utf8').trim()).toBe('# 未命名文档');
-  store.mutate({ type: 'document.restore', id });
+  fs.renameSync(filename + '.bak', filename);
+  await store.knowledge.refresh();
   await write();
   expect(fs.readFileSync(target, 'utf8')).toContain('已恢复正文');
 });
@@ -64,7 +68,7 @@ test('单篇导出在渲染期间遇到资料切换时保留已有文件', async
   ).toEqual([]);
 });
 
-test('从资源创建文档带入当时项目，系统换项目后仍可查询旧文档并恢复误删', () => {
+test('从资源创建文档带入当时项目，系统换项目后仍可查询旧文档并禁止内部软删除', () => {
   const store = open();
   const projectId = store.mutate({
     type: 'project.create',
@@ -112,9 +116,7 @@ test('从资源创建文档带入当时项目，系统换项目后仍可查询�
   expect(store.document(id)).toMatchObject({ projectId, systemId, resourceId });
   expect(store.searchDocuments('连接池')).toEqual([id]);
   expect(() => store.mutate({ type: 'resource.delete', id: resourceId })).toThrow('引用');
-  store.mutate({ type: 'document.delete', id });
-  expect(store.searchDocuments('连接池')).toEqual([]);
-  store.mutate({ type: 'document.restore', id });
+  expect(() => store.mutate({ type: 'document.delete', id })).toThrow('系统废纸篓');
   store.close();
   stores.pop();
   const reopened = new Store(store.root);
@@ -200,20 +202,8 @@ test('备份保留源码文档和回收站引用的附件，恢复后仍能读�
     ),
     '现场.png',
   );
-  const id = store.mutate({ type: 'document.create' }).createdId!;
   const markdown = `<details>原始结构</details>\n\n![现场](${asset.src})`;
-  store.mutate({
-    type: 'document.edit',
-    id,
-    title: '待恢复的资料',
-    markdown,
-    content: emptyContent(),
-    projectId: null,
-    systemId: null,
-    environmentId: null,
-    resourceId: null,
-  });
-  store.mutate({ type: 'document.delete', id });
+  const id = legacyDocument(store, '待恢复的资料', markdown, { deleted: true });
   const filename = path.join(store.root, 'documents.zip');
   const vault = new Vault(store);
   await vault.initialize('fictional-document-backup-password');

@@ -272,7 +272,7 @@ test('权限不足时整条调用链被拒绝，获得授权后需用户逐次�
   const tasks = await send('high', 'tasks.list', {});
   expect(JSON.stringify(systems)).toContain('生产账号');
   expect(JSON.stringify([search, systems, tasks])).not.toContain('not-for-tools');
-  await page.getByRole('menuitem', { name: '文档', exact: true }).click();
+  await page.getByRole('menuitem', { name: '知识库', exact: true }).click();
   const draft = { title: '生产排障笔记', markdown: '检查配置项', systemId };
   const create = () =>
     send('high', 'documents.create', draft).then(

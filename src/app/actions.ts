@@ -5,6 +5,7 @@ import type { Snapshot } from '../types';
 import type { AgentPageContext } from '../agent-types';
 import type { Route } from './modules';
 export type CreationContext = Partial<ObjectContext> & {
+  noteTarget?: import('../knowledge-types').KnowledgeTarget;
   projectId?: string | null;
   accessId?: string | null;
   pageObject?: AgentPageContext | null;

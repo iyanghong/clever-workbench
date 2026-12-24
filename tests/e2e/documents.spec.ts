@@ -53,18 +53,27 @@ test('从资源写方案并回到台账，系统换项目后保留旧背景和�
       .getByRole('dialog', { name: '系统信息' })
       .getByRole('button', { name: '完成', exact: true })
       .click();
-    await page.getByLabel('文档', { exact: true }).click();
+    await page.getByLabel('知识库', { exact: true }).click();
     await page.getByLabel('搜索文档').fill('连接池');
     await page.getByRole('button', { name: /文档 生产缓存排障/ }).click();
     await page.getByRole('button', { name: '文档属性', exact: true }).click();
     await expectSelectValue(page.getByLabel('文档所属项目'), ids.a);
     await expect(page.getByRole('textbox', { name: '工作内容' })).toContainText('调整超时');
-    await page.getByRole('button', { name: '删除文档', exact: true }).click();
-    await page.getByRole('button', { name: '文档回收站', exact: true }).click();
-    await page.getByRole('button', { name: /文档 生产缓存排障/ }).click();
-    await page.getByRole('button', { name: '恢复文档', exact: true }).click();
-    await page.getByRole('button', { name: '全部文档', exact: true }).click();
-    await page.getByRole('button', { name: /文档 生产缓存排障/ }).click();
+    const original = (await page.evaluate(() => window.desktop.snapshot())).documents.find(
+      (d) => d.title === '生产缓存排障',
+    )!;
+    const file = path.join(directory, 'data', 'Knowledge', original.relativePath!);
+    await fs.rename(file, file + '.temporarily-missing');
+    await expect(page.getByText('文件已失联', { exact: true })).toBeVisible();
+    await fs.rename(file + '.temporarily-missing', file);
+    await expect
+      .poll(
+        async () =>
+          (await page.evaluate(() => window.desktop.snapshot())).documents.find(
+            (d) => d.id === original.id,
+          )?.missingAt,
+      )
+      .toBeNull();
     await expect(page.getByRole('textbox', { name: '工作内容' })).toContainText('连接池耗尽');
     await page.screenshot({ path: testInfo.outputPath('document-context.png') });
   } finally {
@@ -80,8 +89,8 @@ test('未命名文档粘贴图片后立即切换，重启后保留正文与图�
   let app = await electron.launch({ args: ['.'], env });
   try {
     let page = await app.firstWindow();
-    await page.getByLabel('文档', { exact: true }).click();
-    await page.getByRole('button', { name: '新建文档', exact: true }).click();
+    await page.getByLabel('知识库', { exact: true }).click();
+    await page.getByRole('button', { name: '新建笔记', exact: true }).click();
     const editor = page.getByRole('textbox', { name: '工作内容' });
     await editor.fill('先保留现场，稍后补标题。');
     await editor.evaluate((element) => {
@@ -101,7 +110,7 @@ test('未命名文档粘贴图片后立即切换，重启后保留正文与图�
     await app.close();
     app = await electron.launch({ args: ['.'], env });
     page = await app.firstWindow();
-    await page.getByLabel('文档', { exact: true }).click();
+    await page.getByLabel('知识库', { exact: true }).click();
     await page.getByRole('button', { name: '文档 未命名文档', exact: true }).click();
     await expect(page.getByLabel('文档标题')).toHaveValue('');
     await expect(page.getByRole('textbox', { name: '工作内容' })).toContainText('先保留现场');
@@ -121,8 +130,8 @@ test('居中稿纸可切换专注编辑，退出后保留标题、正文与文�
   const app = await electron.launch({ args: ['.'], env });
   try {
     const page = await app.firstWindow();
-    await page.getByLabel('文档', { exact: true }).click();
-    await page.getByRole('button', { name: '新建文档', exact: true }).click();
+    await page.getByLabel('知识库', { exact: true }).click();
+    await page.getByRole('button', { name: '新建笔记', exact: true }).click();
     await expect(page.locator('.documents-index')).toBeVisible();
     await expect(page.locator('.documents-layout')).not.toHaveClass(/focused/);
     const body = page.getByRole('textbox', { name: '工作内容', exact: true });
@@ -210,7 +219,7 @@ test('文档标题与正文对齐，宽窄窗口都可用键盘展开和收起�
         markdown: '核对备份和发布记录。',
       });
     });
-    await page.getByRole('menuitem', { name: '文档', exact: true }).click();
+    await page.getByRole('menuitem', { name: '知识库', exact: true }).click();
     await page.getByRole('button', { name: /^文档 生产发布检查清单/ }).click();
     const detail = page.getByRole('region', { name: '文档详情' });
     const toggle = detail.getByRole('button', { name: '文档属性', exact: true });
@@ -291,8 +300,8 @@ test('多级大纲支持长标题、三种布局和重启后的展开状态记�
   try {
     let page = await app.firstWindow();
     await page.emulateMedia({ reducedMotion: 'reduce' });
-    await page.getByLabel('文档', { exact: true }).click();
-    await page.getByRole('button', { name: '新建文档', exact: true }).click();
+    await page.getByLabel('知识库', { exact: true }).click();
+    await page.getByRole('button', { name: '新建笔记', exact: true }).click();
     await page.getByLabel('文档标题').fill('多级长标题大纲');
     await page.getByRole('button', { name: 'Markdown 源码', exact: true }).click();
     await page
@@ -338,7 +347,7 @@ test('多级大纲支持长标题、三种布局和重启后的展开状态记�
     await app.close();
     app = await electron.launch({ args: ['.'], env });
     page = await app.firstWindow();
-    await page.getByLabel('文档', { exact: true }).click();
+    await page.getByLabel('知识库', { exact: true }).click();
     await page.getByRole('button', { name: '文档 多级长标题大纲', exact: true }).click();
     await page.getByRole('button', { name: '专注编辑', exact: true }).click();
     panel = page.getByRole('complementary', { name: '文档大纲' });
@@ -352,7 +361,7 @@ test('多级大纲支持长标题、三种布局和重启后的展开状态记�
     await app.close();
     app = await electron.launch({ args: ['.'], env });
     page = await app.firstWindow();
-    await page.getByLabel('文档', { exact: true }).click();
+    await page.getByLabel('知识库', { exact: true }).click();
     await page.getByRole('button', { name: '文档 多级长标题大纲', exact: true }).click();
     await page.getByRole('button', { name: '专注编辑', exact: true }).click();
     await expect(page.getByRole('button', { name: '大纲', exact: true })).toHaveAttribute(

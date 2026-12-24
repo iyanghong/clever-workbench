@@ -133,7 +133,8 @@ test('勾选内容、开始日期筛选和单文件输出在主题、窄窗口�
     await submit.click();
     await expect(dialog.getByRole('status')).toContainText('系统资料.zip');
     const bundle = await readZip(path.join(outputDirectory, '筛选平台-系统资料.zip'));
-    expect(bundle.size).toBe(2);
+    expect(bundle.size).toBe(3);
+    expect([...bundle.keys()].filter((name) => name.startsWith('原文件/'))).toHaveLength(1);
     expect([...bundle.values()].map((bytes) => bytes.toString()).join('\n')).toContain(
       '不选时不导出的文档正文',
     );
@@ -246,8 +247,8 @@ test('技术文档单篇导出等待编辑和图片，三种格式可在普通�
       });
       return id;
     });
-    await page.getByRole('menuitem', { name: '文档', exact: true }).click();
-    await page.getByRole('button', { name: '新建文档', exact: true }).click();
+    await page.getByRole('menuitem', { name: '知识库', exact: true }).click();
+    await page.getByRole('button', { name: '新建笔记', exact: true }).click();
     await page.getByLabel('文档标题').fill('巡检/记录');
     await page.getByRole('button', { name: 'Markdown 源码', exact: true }).click();
     const source = page.getByLabel('Markdown 源码内容');
@@ -331,6 +332,7 @@ test('技术文档单篇导出等待编辑和图片，三种格式可在普通�
       await source.fill(originalSource);
     }
     await page.getByRole('button', { name: '退出专注', exact: true }).click();
+    await page.getByRole('button', { name: '返回目录' }).click();
     await page.getByRole('button', { name: '文档 系统运行手册', exact: true }).click();
     await trigger.click();
     await page.getByRole('menuitem', { name: 'Markdown', exact: true }).click();
@@ -338,6 +340,7 @@ test('技术文档单篇导出等待编辑和图片，三种格式可在普通�
       .poll(() => fs.readFile(path.join(output, '系统运行手册.md'), 'utf8').catch(() => ''))
       .toContain('另一篇文档独有的内容');
     expect(await fs.readFile(markdownPath, 'utf8')).toBe(markdown);
+    await page.getByRole('button', { name: '返回目录' }).click();
     await page.getByRole('button', { name: '文档 巡检/记录', exact: true }).click();
     const rich = page.getByRole('textbox', { name: '工作内容' });
     await expect(rich).toContainText('/demo/path');
@@ -380,6 +383,7 @@ test('系统资料分别导出 Markdown、Word、PDF，取消解锁无输出，�
         'token',
         `workbench-asset://image/${'a'.repeat(64)}.png`,
       );
+      const id = (await api.mutate({ type: 'document.create' })).createdId!;
       const image = await api.importImage(
         Uint8Array.from(
           atob(
@@ -388,8 +392,8 @@ test('系统资料分别导出 Markdown、Word、PDF，取消解锁无输出，�
           (c) => c.charCodeAt(0),
         ),
         '现场.png',
+        id,
       );
-      const id = (await api.mutate({ type: 'document.create' })).createdId!;
       await api.mutate({
         ...(await api.document(id)),
         type: 'document.edit',
@@ -466,6 +470,69 @@ test('系统资料分别导出 Markdown、Word、PDF，取消解锁无输出，�
     expect(JSON.stringify(await page.evaluate(() => window.desktop.snapshot()))).not.toContain(
       'fictional-server-export-password',
     );
+  } finally {
+    await app.close();
+    await fs.rm(directory, { recursive: true, force: true });
+  }
+});
+
+test('交接包预检允许返回、显式跳过失联和超限文件，并保留 Office 原件', async ({}, info) => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'workbench-export-skip-'));
+  const env: Record<string, string> = { ...process.env, CLEVER_WORKBENCH_DATA_DIR: directory };
+  delete env.ELECTRON_RUN_AS_NODE;
+  const app = await electron.launch({ args: ['.'], env });
+  try {
+    const page = await app.firstWindow();
+    const folder = path.join(directory, 'data', 'Knowledge');
+    const bytes = await fs.readFile('tests/fixtures/knowledge/slides.pptx');
+    await fs.writeFile(path.join(folder, '交接演示.pptx'), bytes);
+    await fs.writeFile(path.join(folder, '找不到的步骤.txt'), '丢失的原件');
+    const oversized = Buffer.alloc(10_000_001, 0x61);
+    oversized.write('![截图](./assets/现场.png)\n');
+    await fs.writeFile(path.join(folder, '超限笔记.md'), oversized);
+    await page.evaluate(async () => {
+      const api = window.desktop;
+      const systemId = (await api.mutate({ type: 'system.save', name: '交接系统' })).createdId!;
+      await api.knowledge.execute({ type: 'refresh' });
+      const records = (await api.snapshot()).documents;
+      await api.mutate({
+        type: 'service.save',
+        systemId,
+        name: '前台',
+        documentIds: records.map((d) => d.id),
+      });
+    });
+    await fs.unlink(path.join(folder, '找不到的步骤.txt'));
+    await page.evaluate(() => window.desktop.knowledge.execute({ type: 'refresh' }));
+    const target = info.outputPath('skip.zip');
+    await app.evaluate(({ dialog }, filePath) => {
+      dialog.showSaveDialog = (async () => ({
+        canceled: false,
+        filePath,
+      })) as typeof dialog.showSaveDialog;
+    }, target);
+    await page.getByRole('menuitem', { name: '台账', exact: true }).click();
+    await openSystemAction(page, '导出资料');
+    const modal = page.getByRole('dialog', { name: '导出系统资料' });
+    const review = page.getByRole('dialog', { name: '检查交接文件' });
+    await modal.getByRole('button', { name: '导出资料', exact: true }).click();
+    await expect(review).toContainText('找不到的步骤.txt');
+    await expect(review).toContainText('失联');
+    await expect(review).toContainText('超限笔记.md');
+    await expect(review).toContainText('无法核对相对路径图片');
+    await review.getByRole('button', { name: '返回检查' }).hover();
+    await page.screenshot({ path: info.outputPath('export-preflight.png') });
+    await review.getByRole('button', { name: '返回检查' }).click();
+    await expect(fs.stat(target)).rejects.toThrow();
+    await modal.getByRole('button', { name: '导出资料', exact: true }).click();
+    await review.getByRole('button', { name: '跳过并导出' }).click();
+    await expect(modal.getByRole('status')).toContainText('系统资料已导出');
+    const bundle = await readZip(target);
+    expect([...bundle].find(([name]) => name.endsWith('交接演示.pptx'))?.[1]).toEqual(bytes);
+    expect(bundle.get('Markdown/系统总览.md')!.toString()).toContain('已跳过');
+    expect([...bundle.keys()].some((name) => name.endsWith('.txt'))).toBe(false);
+    expect([...bundle.keys()].some((name) => name.endsWith('超限笔记.md'))).toBe(false);
+    expect(bundle.get('Markdown/系统总览.md')!.toString()).toContain('无法核对相对路径图片');
   } finally {
     await app.close();
     await fs.rm(directory, { recursive: true, force: true });

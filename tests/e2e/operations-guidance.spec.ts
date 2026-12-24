@@ -387,8 +387,10 @@ test('批量录入指引对应手填、粘贴追加、逐行取消和未提交�
       '部署节点',
     ]);
     await typeSelector.press('Escape');
+    // The popup can disappear a frame before the combobox reports it is closed.
+    await expect(typeSelector).toHaveAttribute('aria-expanded', 'false');
     await expect(page.locator('.ant-select-dropdown').filter({ visible: true })).toHaveCount(0);
-    await selectChoice(paste.getByLabel('批量条目类型'), 'redis');
+    await selectChoice(typeSelector, 'redis');
     await paste.getByLabel('第 1 行名称', { exact: true }).fill('手填缓存');
     await paste
       .getByRole('textbox', { name: '粘贴表格', exact: true })

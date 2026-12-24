@@ -213,7 +213,7 @@ export type ActionMessage = { token: string } & (
       system?: string;
     }
   | { kind: 'cancel' }
-  | { kind: 'refresh'; module: 'tasks' | 'documents' }
+  | { kind: 'refresh'; module: 'tasks' | 'documents' | 'ledger'; objectId?: string }
 );
 export type ActionAPI = {
   list(filter?: ActionFilter): Promise<ActionDescriptor[]>;

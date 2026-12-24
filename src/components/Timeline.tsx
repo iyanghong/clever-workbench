@@ -15,6 +15,7 @@ import {
 import type { TaskSummary } from '../types';
 import { completedInMonth, dateLabel, intersectsMonth } from '../domain';
 import { useVirtual } from '../useVirtual';
+import { ReviewSummaryAgentButton } from '../features/agent/AgentLauncher';
 export function Timeline({
   tasks,
   systems,
@@ -94,15 +95,30 @@ export function Timeline({
         title="工作回顾"
         description="展示任务从开始到完成的日历跨度，未完成任务延伸至当前时间。"
         actions={
-          <SegmentedControl
-            label="回顾范围"
-            value={mode}
-            onChange={setMode}
-            options={[
-              { value: 'month', label: '月度回顾' },
-              { value: 'project', label: '系统回顾' },
-            ]}
-          />
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+            <ReviewSummaryAgentButton
+              mode={mode}
+              zoom={zoom}
+              month={month}
+              systemId={project !== 'all' && project !== 'none' ? project : null}
+              systemName={
+                project !== 'all' && project !== 'none'
+                  ? systems.find((s) => s.id === project)?.name
+                  : undefined
+              }
+              unassignedOnly={project === 'none'}
+              taskCount={rows.length}
+            />
+            <SegmentedControl
+              label="回顾范围"
+              value={mode}
+              onChange={setMode}
+              options={[
+                { value: 'month', label: '月度回顾' },
+                { value: 'project', label: '系统回顾' },
+              ]}
+            />
+          </div>
         }
       />
       <div className="review-controls">

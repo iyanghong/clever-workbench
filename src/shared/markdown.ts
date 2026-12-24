@@ -74,15 +74,25 @@ export type MarkdownBody = {
   mode: 'rich' | 'source';
   reason?: string;
 };
-function safeTokens(value: unknown): boolean {
+function safeTokens(value: unknown, relativeImages = false): boolean {
   if (!value || typeof value !== 'object') return true;
-  if (Array.isArray(value)) return value.every(safeTokens);
+  if (Array.isArray(value)) return value.every((child) => safeTokens(child, relativeImages));
   const token = value as Record<string, unknown>;
   if (typeof token.type === 'string' && !known.has(token.type)) return false;
-  if (token.type === 'image' && !localImage.test(String(token.href))) return false;
+  if (token.type === 'image') {
+    const href = String(token.href);
+    if (relativeImages) {
+      if (
+        !/^(?:\.\/)?[^:\\?#]+\.(?:png|jpe?g|webp|gif|svg)$/i.test(href) ||
+        href.startsWith('/') ||
+        href.split('/').includes('..')
+      )
+        return false;
+    } else if (!localImage.test(href)) return false;
+  }
   if (token.type === 'link' && !/^https?:\/\//i.test(String(token.href))) return false;
   if (token.type === 'code' && /\s/.test(String(token.lang ?? ''))) return false;
-  return Object.values(token).every(safeTokens);
+  return Object.values(token).every((child) => safeTokens(child, relativeImages));
 }
 // Compare rendered semantics, not Markdown punctuation. Nothing here is inserted into a DOM.
 // Whitespace between block tags and tight/loose list wrappers can be normalized safely.
@@ -136,11 +146,11 @@ export function loadMarkdown(markdown: string): MarkdownBody {
 }
 
 // IR accepts safe GFM, including inline images that the legacy JSON schema cannot represent.
-export function markdownSourceReason(markdown: string): string | undefined {
+export function markdownSourceReason(markdown: string, relativeImages = false): string | undefined {
   if (/(^|\n)\s*\$\$|\[\^[^\]]+\]/.test(markdown))
     return '这段正文含有暂不支持的公式或脚注，已保留源码。';
   try {
-    if (!safeTokens(standard.lexer(markdown)))
+    if (!safeTokens(standard.lexer(markdown), relativeImages))
       return '这段正文含有不支持的结构或外部图片，已保留源码。图片请先导入本地。';
   } catch {
     return '暂时无法安全转换这段正文，已保留源码。';

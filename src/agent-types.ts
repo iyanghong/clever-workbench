@@ -58,7 +58,8 @@ export type AgentCapabilityKey =
   | 'tasksRead'
   | 'guidanceRead'
   | 'builtinTools'
-  | 'hostWrite';
+  | 'hostWrite'
+  | 'hostEdit';
 
 export type AgentCapabilities = Record<AgentCapabilityKey, boolean>;
 
@@ -83,7 +84,51 @@ export type AgentEmbeddingDraft = {
   confirmCloudConsent?: boolean;
 };
 
+export type AgentRerankerConfig = {
+  enabled: boolean;
+  source: 'provider' | 'custom' | 'ollama';
+  providerId: string | null;
+  baseUrl: string;
+  model: string;
+  cloudConsentAt: number | null;
+  hasApiKey?: boolean;
+};
+
+export type AgentRerankerDraft = {
+  enabled: boolean;
+  source: 'provider' | 'custom' | 'ollama';
+  providerId: string | null;
+  baseUrl?: string;
+  model: string;
+  apiKey?: string;
+  clearApiKey?: boolean;
+  confirmCloudConsent?: boolean;
+};
+
+export const AGENT_PREFERENCE_CATEGORIES = [
+  '术语别名',
+  '排查习惯',
+  '输出格式',
+  '通用约定',
+] as const;
+
+export type AgentPreferenceCategory = (typeof AGENT_PREFERENCE_CATEGORIES)[number];
+
+export type AgentConventionItem = {
+  id: string;
+  category: AgentPreferenceCategory;
+  content: string;
+  createdAt: number;
+};
+
+export type AgentPreferences = {
+  guidelines: string;
+  conventions: AgentConventionItem[];
+};
+
 export type AgentSettings = {
+  authorizedSpaces: import('./knowledge-types').SpacePermissions;
+  enhancedParser: import('./knowledge-types').EnhancedParserConfig;
   defaultProviderId: string | null;
   defaultModel: string;
   maxSteps: number;
@@ -92,9 +137,12 @@ export type AgentSettings = {
   excludedSystemIds: string[];
   excludedDocumentIds: string[];
   embedding: AgentEmbeddingConfig;
+  reranker: AgentRerankerConfig;
+  preferences: AgentPreferences;
 };
 
 export type AgentSettingsPatch = {
+  authorizedSpaces?: import('./knowledge-types').SpacePermissions;
   defaultProviderId?: string | null;
   defaultModel?: string;
   maxSteps?: number;
@@ -102,12 +150,24 @@ export type AgentSettingsPatch = {
   allowedExternalTools?: string[];
   excludedSystemIds?: string[];
   excludedDocumentIds?: string[];
+  preferences?: AgentPreferences;
 };
 
 export type AgentPageContext = {
-  kind: 'system' | 'document' | 'task';
+  kind: 'system' | 'document' | 'task' | 'space' | 'directory';
   id: string;
   title: string;
+};
+
+export type AgentVerifiedCitation = {
+  locator?: import('./knowledge-types').KnowledgeLocator;
+  locations?: import('./knowledge-types').KnowledgeLocator[];
+  refKey: string;
+  kind: 'system' | 'document' | 'task';
+  objectId: string;
+  title: string;
+  section?: string;
+  systemName?: string;
 };
 
 export type AgentToolCallRecord = {
@@ -122,6 +182,24 @@ export type AgentToolCallRecord = {
   truncated?: boolean;
 };
 
+export type AgentDiffLine = {
+  kind: 'context' | 'del' | 'add';
+  text: string;
+};
+
+export type AgentDocumentUndoMeta = {
+  documentId: string;
+  documentTitle: string;
+  previousMarkdown: string;
+  previousUpdatedAt: number;
+  appliedUpdatedAt: number;
+  appliedVersion?: import('./knowledge-types').DiskVersion & {
+    spaceId: string;
+    relativePath: string;
+  };
+  status: 'available' | 'undone';
+};
+
 export type AgentApprovalCard = {
   token: string;
   toolCallId: string;
@@ -132,6 +210,10 @@ export type AgentApprovalCard = {
   markdown?: string;
   system?: string;
   inputPreview: string;
+  diffLines?: AgentDiffLine[];
+  noteExtension?: string;
+  noteTarget?: import('./knowledge-types').NoteTarget;
+  undo?: AgentDocumentUndoMeta;
   status: 'pending' | 'approved' | 'rejected';
   error?: string;
 };
@@ -150,6 +232,9 @@ export type AgentMessage = {
   role: 'user' | 'assistant';
   content: string;
   pageContext?: AgentPageContext | null;
+  mountedContexts?: AgentPageContext[];
+  scopeLocked?: boolean;
+  citations?: AgentVerifiedCitation[];
   toolCalls?: AgentToolCallRecord[];
   approvals?: AgentApprovalCard[];
   uiCards?: AgentUiActionCard[];
@@ -184,17 +269,54 @@ export type KnowledgeIndexStatus = {
   dimensions: number | null;
   lastIndexedAt: number | null;
   error: string | null;
+  chunkSchemaVersion?: number;
+  needsVectorRebuild?: boolean;
+  rebuildReason?: string | null;
+};
+
+export type KnowledgeAuditCategory =
+  | 'missing_file'
+  | 'sensitive_file'
+  | 'unenhanced_scan'
+  | 'missing_metadata'
+  | 'missing_operations'
+  | 'missing_documents'
+  | 'orphan_general_docs'
+  | 'empty_or_duplicate_docs'
+  | 'uncaptured_completed_tasks';
+
+export type KnowledgeAuditItem = {
+  id: string;
+  category: KnowledgeAuditCategory;
+  severity: 'high' | 'medium' | 'low';
+  title: string;
+  description: string;
+  target: AgentPageContext & {
+    kind: 'system' | 'task' | 'document';
+    systemId?: string | null;
+    systemName?: string;
+  };
+  suggestedAction: 'open' | 'capture_doc' | 'ai_audit' | 'enhance';
+};
+
+export type KnowledgeAuditReport = {
+  generatedAt: number;
+  scanned: { systems: number; documents: number; tasks: number };
+  items: KnowledgeAuditItem[];
 };
 
 export type KnowledgeSearchHit = {
+  locator?: import('./knowledge-types').KnowledgeLocator;
   kind: 'document' | 'ledger' | 'task' | 'guidance';
   objectId: string;
   systemId: string | null;
+  systemName?: string;
   title: string;
   section?: string;
   snippet: string;
   score: number;
   matchMode: 'hybrid' | 'keyword' | 'vector';
+  updatedAt?: number;
 };
 
 export type AgentState = {
@@ -211,8 +333,22 @@ export type AgentEvent =
   | { kind: 'stream-delta'; sessionId: string; messageId: string; delta: string }
   | { kind: 'tool-update'; sessionId: string; messageId: string; toolCall: AgentToolCallRecord }
   | { kind: 'approval-requested'; sessionId: string; messageId: string; card: AgentApprovalCard }
-  | { kind: 'approval-resolved'; sessionId: string; messageId: string; token: string; status: 'approved' | 'rejected'; error?: string }
+  | { kind: 'approval-updated'; sessionId: string; messageId: string; card: AgentApprovalCard }
+  | {
+      kind: 'approval-resolved';
+      sessionId: string;
+      messageId: string;
+      token: string;
+      status: 'approved' | 'rejected';
+      error?: string;
+    }
   | { kind: 'ui-card'; sessionId: string; messageId: string; card: AgentUiActionCard }
+  | {
+      kind: 'citations-updated';
+      sessionId: string;
+      messageId: string;
+      citations: AgentVerifiedCitation[];
+    }
   | { kind: 'compacted'; sessionId: string; summary: string; compactedCount: number }
   | { kind: 'stream-end'; sessionId: string; messageId: string; status: NonNullable<AgentMessage['status']>; error?: string };
 
@@ -226,9 +362,14 @@ export interface AgentAPI {
   setExcluded(kind: 'system' | 'document', id: string, excluded: boolean): Promise<AgentSettings>;
   saveEmbedding(draft: AgentEmbeddingDraft): Promise<AgentSettings>;
   testEmbedding(draft: AgentEmbeddingDraft): Promise<{ dimensions: number; latencyMs: number }>;
+  saveReranker(draft: AgentRerankerDraft): Promise<AgentSettings>;
+  testReranker(
+    draft: AgentRerankerDraft,
+  ): Promise<{ latencyMs: number; topIndex: number; score: number }>;
   pauseIndex(paused: boolean): Promise<KnowledgeIndexStatus>;
-  rebuildIndex(): Promise<KnowledgeIndexStatus>;
+  rebuildIndex(options?: { resume?: boolean }): Promise<KnowledgeIndexStatus>;
   clearIndex(): Promise<KnowledgeIndexStatus>;
+  runLocalAudit(): Promise<KnowledgeAuditReport>;
   listSessions(query?: string): Promise<AgentSessionSummary[]>;
   getSession(id: string): Promise<AgentSession>;
   createSession(input?: { providerId?: string | null; model?: string; title?: string }): Promise<AgentSession>;
@@ -240,10 +381,17 @@ export interface AgentAPI {
     sessionId: string;
     content: string;
     pageContext?: AgentPageContext | null;
+    mountedContexts?: AgentPageContext[];
+    scopeLocked?: boolean;
   }): Promise<AgentSession>;
   continueTurn(sessionId: string): Promise<AgentSession>;
   stopTurn(sessionId: string): Promise<void>;
-  respondApproval(token: string, approved: boolean): Promise<void>;
+  respondApproval(
+    token: string,
+    approved: boolean,
+    target?: import('./knowledge-types').NoteTarget,
+  ): Promise<void>;
+  undoDocumentPatch(sessionId: string, token: string): Promise<AgentSession>;
   activateUiCard(sessionId: string, cardId: string): Promise<{ opened: boolean }>;
   onEvent(handler: (event: AgentEvent) => void): () => void;
 }

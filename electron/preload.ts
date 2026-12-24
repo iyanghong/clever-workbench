@@ -107,9 +107,12 @@ const api: DesktopAPI = {
     setExcluded: (kind, id, excluded) => call('agent-excluded-set', kind, id, excluded),
     saveEmbedding: (draft) => call('agent-embedding-save', draft),
     testEmbedding: (draft) => call('agent-embedding-test', draft),
+    saveReranker: (draft) => call('agent-reranker-save', draft),
+    testReranker: (draft) => call('agent-reranker-test', draft),
     pauseIndex: (paused) => call('agent-index-pause', paused),
-    rebuildIndex: () => call('agent-index-rebuild'),
+    rebuildIndex: (options) => call('agent-index-rebuild', options),
     clearIndex: () => call('agent-index-clear'),
+    runLocalAudit: () => call('agent-audit-local'),
     listSessions: (query) => call('agent-sessions-list', query),
     getSession: (id) => call('agent-session-get', id),
     createSession: (input) => call('agent-session-create', input),
@@ -121,7 +124,9 @@ const api: DesktopAPI = {
     sendMessage: (input) => call('agent-message-send', input),
     continueTurn: (sessionId) => call('agent-turn-continue', sessionId),
     stopTurn: (sessionId) => call('agent-turn-stop', sessionId),
-    respondApproval: (token, approved) => call('agent-approval-respond', token, approved),
+    respondApproval: (token, approved, target) =>
+      call('agent-approval-respond', token, approved, target),
+    undoDocumentPatch: (sessionId, token) => call('agent-doc-patch-undo', sessionId, token),
     activateUiCard: (sessionId, cardId) => call('agent-ui-card-activate', sessionId, cardId),
     onEvent(handler) {
       const listener = (_event: unknown, value: Parameters<typeof handler>[0]) => handler(value);
@@ -155,6 +160,7 @@ const api: DesktopAPI = {
     return () => ipcRenderer.removeListener('update-state', listener);
   },
   captureLedgerBatch: (input) => call('ledger-batch', input),
+  checkSystemExport: (options) => call('system-export-check', options),
   exportSystem: (options) => call('system-export', options),
   platform: process.platform,
   captureLedger: (input) => call('ledger-capture', input),
@@ -204,6 +210,57 @@ const api: DesktopAPI = {
     ipcRenderer.on('vault-status', listener);
     return () => ipcRenderer.removeListener('vault-status', listener);
   },
+  knowledge: {
+    unbound: () => call('knowledge-unbound'),
+    progress: (id) => call('knowledge-progress', id),
+    enhance: (id) => call('knowledge-enhance', id),
+    cancel: (id) => call('knowledge-cancel', id),
+    saveNote: (id) => call('knowledge-save-note', id),
+    testParser: (draft) => call('knowledge-parser-test', draft),
+    saveParser: (draft) => call('knowledge-parser-save', draft),
+    onProgress(handler) {
+      const listener = (
+        _: unknown,
+        source: string,
+        progress: import('../src/knowledge-types').ParseProgress,
+      ) => {
+        void generation.then((current) => {
+          if (source === current) handler(progress);
+        });
+      };
+      ipcRenderer.on('knowledge-progress', listener);
+      return () => ipcRenderer.removeListener('knowledge-progress', listener);
+    },
+    onRaster(render) {
+      const listener = async (
+        _: unknown,
+        source: string,
+        request: import('../src/knowledge-types').RasterRequest,
+      ) => {
+        if (source !== (await generation)) return;
+        const bytes = await render(request).catch(() => undefined);
+        if (source === (await generation))
+          await call('knowledge-raster-result', { token: request.token, bytes }).catch(() => {});
+      };
+      ipcRenderer.on('knowledge-raster', listener);
+      void call('knowledge-raster-ready').catch(() => {});
+      return () => ipcRenderer.removeListener('knowledge-raster', listener);
+    },
+    execute: (command) => call('knowledge-command', command),
+    details: (id) => call('knowledge-details', id),
+    sheet: (...args) => call('knowledge-sheet', ...args),
+    ledger: (...args) => call('knowledge-ledger', ...args),
+    search: (query) => call('knowledge-search', query),
+    onChanged(handler) {
+      const listener = (_event: Electron.IpcRendererEvent, source: string) => {
+        void generation.then((current) => {
+          if (current === source) handler();
+        });
+      };
+      ipcRenderer.on('knowledge-changed', listener);
+      return () => ipcRenderer.removeListener('knowledge-changed', listener);
+    },
+  },
   snapshot: () => call('snapshot'),
   document: (id) => call('document', id),
   exportDocument: (id, format) => call('document-export', id, format),
@@ -213,8 +270,8 @@ const api: DesktopAPI = {
   globalSearch: (query) => call('global-search', query),
   mutate: (c) => call('mutate', c),
   saveDraft: (d) => call('draft', d),
-  importImage: (b, n) => call('import-image', b, n),
-  chooseImages: () => call('choose-images'),
+  importImage: (b, n, id) => call('import-image', b, n, id),
+  chooseImages: (id) => call('choose-images', id),
   backup: () => call('backup'),
   chooseBackup: () => call('choose-backup'),
   inspectBackup: (token, password) => call('inspect-backup', token, password),

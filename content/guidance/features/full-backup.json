@@ -2,9 +2,9 @@
   "schemaVersion": 1,
   "kind": "feature",
   "id": "full-backup",
-  "revision": 3,
+  "revision": 4,
   "title": "导出完整加密备份",
-  "platforms": ["darwin", "win32"],
+  "platforms": ["darwin", "win32", "linux"],
   "placements": ["settings-backup"],
   "purpose": "将整个工作空间连同秘密与引用图片导出为可跨设备恢复的加密 .cwb 文件。",
   "prerequisites": {
@@ -14,7 +14,10 @@
     ],
     "notApplicableReason": ""
   },
-  "entry": { "label": "设置 → 备份与恢复 → 导出完整备份", "target": "settings-backup" },
+  "entry": {
+    "label": "设置 → 备份与恢复 → 导出完整备份",
+    "target": "settings-backup"
+  },
   "steps": [
     {
       "id": "start",
@@ -38,12 +41,16 @@
       "id": "verify-scope",
       "title": "理解备份范围",
       "action": "恢复前可在目标电脑选择该文件并输入密码预检，核对任务、文档、图片等摘要，暂不确认替换。",
-      "expectedResult": "备份包括项目历史、台账、账号秘密、任务、文档、草稿、回收站、必要偏好和引用图片，也包含已安装的外部工具包、偏好、收藏、工具源及加密凭据。秘密处于锁定状态时也可生成备份。"
+      "expectedResult": "备份含台账与账号秘密、项目、任务、草稿、任务回收站、应用附件、偏好、工具及已保存的配置与密钥。知识空间只备份文档标识、相对路径、标签、引用和授权。原文件、根目录绑定、解析缓存、对话和索引留在本机。"
     }
   ],
-  "completion": "设置页提示完整备份已保存，目标位置有 .cwb 文件且对应密码已妥善保存；该文件可走“从备份恢复”入口预检。",
+  "completion": "已妥善保存 .cwb 和对应的独立密码，并另行备份知识空间目录。",
   "faq": {
     "items": [
+      {
+        "question": "换机时还要复制什么？",
+        "answer": "请单独复制或同步各个知识空间的完整文件夹，包括笔记旁边的图片。未迁出的历史文档仍随工作台资料备份。"
+      },
       {
         "question": "这与系统资料导出有什么区别？",
         "answer": "完整 .cwb 用于整份恢复与迁移；系统资料包用于阅读和交接，没有导入恢复入口。"

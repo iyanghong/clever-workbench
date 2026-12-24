@@ -13,6 +13,8 @@ const MAX_TOOL_OUTPUT_BYTES = 64 * 1024;
 const MAX_MESSAGE_CONTENT_CHARS = 500_000;
 
 export type StoredChunk = {
+  sourceHash?: string;
+  locatorJson?: string;
   id: string;
   kind: 'document' | 'ledger' | 'task' | 'guidance';
   objectId: string;
@@ -56,6 +58,11 @@ function rowToMessage(row: Record<string, unknown>): AgentMessage {
     role: row.role === 'user' ? 'user' : 'assistant',
     content: String(row.content ?? ''),
     pageContext: row.pageContextJson ? JSON.parse(String(row.pageContextJson)) : null,
+    mountedContexts: row.mountedContextsJson
+      ? JSON.parse(String(row.mountedContextsJson))
+      : undefined,
+    scopeLocked: row.scopeLocked ? Boolean(row.scopeLocked) : undefined,
+    citations: row.citationsJson ? JSON.parse(String(row.citationsJson)) : undefined,
     toolCalls: row.toolCallsJson ? JSON.parse(String(row.toolCallsJson)) : undefined,
     approvals: row.approvalsJson ? JSON.parse(String(row.approvalsJson)) : undefined,
     uiCards: row.uiCardsJson ? JSON.parse(String(row.uiCardsJson)) : undefined,
@@ -106,6 +113,9 @@ export class AgentLocalDb {
         role TEXT NOT NULL CHECK(role IN ('user','assistant')),
         content TEXT NOT NULL,
         pageContextJson TEXT,
+        mountedContextsJson TEXT,
+        scopeLocked INTEGER NOT NULL DEFAULT 0,
+        citationsJson TEXT,
         toolCallsJson TEXT,
         approvalsJson TEXT,
         uiCardsJson TEXT,
@@ -142,6 +152,24 @@ export class AgentLocalDb {
         value TEXT NOT NULL
       );
     `);
+    const columns = db.prepare('PRAGMA table_info(knowledge_chunks)').all();
+    for (const key of ['sourceHash', 'locatorJson'])
+      if (!columns.some((col) => col.name === key))
+        db.exec('ALTER TABLE knowledge_chunks ADD COLUMN ' + key + ' TEXT');
+    const msgCols = new Set(
+      (db.prepare('PRAGMA table_info(agent_messages)').all() as Array<{ name: string }>).map(
+        (c) => c.name,
+      ),
+    );
+    if (!msgCols.has('mountedContextsJson')) {
+      db.exec('ALTER TABLE agent_messages ADD COLUMN mountedContextsJson TEXT');
+    }
+    if (!msgCols.has('scopeLocked')) {
+      db.exec('ALTER TABLE agent_messages ADD COLUMN scopeLocked INTEGER NOT NULL DEFAULT 0');
+    }
+    if (!msgCols.has('citationsJson')) {
+      db.exec('ALTER TABLE agent_messages ADD COLUMN citationsJson TEXT');
+    }
     try {
       db.exec(`
         CREATE VIRTUAL TABLE IF NOT EXISTS knowledge_chunks_fts USING fts5(
@@ -278,8 +306,8 @@ export class AgentLocalDb {
     const content = message.content.slice(0, MAX_MESSAGE_CONTENT_CHARS);
     this.db
       .prepare(
-        `INSERT INTO agent_messages (id,sessionId,seq,role,content,pageContextJson,toolCallsJson,approvalsJson,uiCardsJson,status,error,createdAt)
-         VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
+        `INSERT INTO agent_messages (id,sessionId,seq,role,content,pageContextJson,mountedContextsJson,scopeLocked,citationsJson,toolCallsJson,approvalsJson,uiCardsJson,status,error,createdAt)
+         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
       )
       .run(
         id,
@@ -288,6 +316,9 @@ export class AgentLocalDb {
         message.role,
         content,
         message.pageContext ? JSON.stringify(message.pageContext) : null,
+        message.mountedContexts?.length ? JSON.stringify(message.mountedContexts) : null,
+        message.scopeLocked ? 1 : 0,
+        message.citations?.length ? JSON.stringify(message.citations) : null,
         toolCalls ? JSON.stringify(toolCalls) : null,
         message.approvals ? JSON.stringify(message.approvals) : null,
         message.uiCards ? JSON.stringify(message.uiCards) : null,
@@ -307,11 +338,12 @@ export class AgentLocalDb {
     this.db
       .prepare(
         `UPDATE agent_messages
-         SET content=?, toolCallsJson=?, approvalsJson=?, uiCardsJson=?, status=?, error=?
+         SET content=?, citationsJson=?, toolCallsJson=?, approvalsJson=?, uiCardsJson=?, status=?, error=?
          WHERE id=? AND sessionId=?`,
       )
       .run(
         content,
+        message.citations?.length ? JSON.stringify(message.citations) : null,
         toolCalls ? JSON.stringify(toolCalls) : null,
         message.approvals ? JSON.stringify(message.approvals) : null,
         message.uiCards ? JSON.stringify(message.uiCards) : null,
@@ -369,8 +401,8 @@ export class AgentLocalDb {
         ? this.db.prepare('DELETE FROM knowledge_chunks_fts WHERE chunkId=?')
         : null;
       const upsertChunk = this.db.prepare(
-        `INSERT INTO knowledge_chunks (id,kind,objectId,systemId,title,section,content,contentHash,updatedAt)
-         VALUES (?,?,?,?,?,?,?,?,?)
+        `INSERT INTO knowledge_chunks (id,kind,objectId,systemId,title,section,content,contentHash,updatedAt,sourceHash,locatorJson)
+         VALUES (?,?,?,?,?,?,?,?,?,?,?)
          ON CONFLICT(id) DO UPDATE SET
            kind=excluded.kind,
            objectId=excluded.objectId,
@@ -379,6 +411,7 @@ export class AgentLocalDb {
            section=excluded.section,
            content=excluded.content,
            contentHash=excluded.contentHash,
+           sourceHash=excluded.sourceHash,locatorJson=excluded.locatorJson,
            updatedAt=excluded.updatedAt`,
       );
       const delVec = this.db.prepare('DELETE FROM knowledge_vectors WHERE chunkId=?');
@@ -403,6 +436,8 @@ export class AgentLocalDb {
           c.content,
           c.contentHash,
           c.updatedAt,
+          c.sourceHash ?? null,
+          c.locatorJson ?? null,
         );
         // Content changed, so invalidate stale vector for this chunk.
         delVec.run(c.id);
@@ -467,6 +502,11 @@ export class AgentLocalDb {
     }
   }
 
+  indexedDocuments() {
+    return this.db
+      .prepare("SELECT DISTINCT objectId,sourceHash FROM knowledge_chunks WHERE kind='document'")
+      .all() as { objectId: string; sourceHash?: string }[];
+  }
   deleteExcludedChunks(excludedSystemIds: string[], excludedDocumentIds: string[]) {
     if (!excludedSystemIds.length && !excludedDocumentIds.length) return;
     const idsToDelete: string[] = [];

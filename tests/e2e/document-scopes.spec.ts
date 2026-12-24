@@ -71,7 +71,7 @@ test('通用与系统文档分别查看，按范围新建，修改归属和切�
       }
       return { a, b };
     });
-    await page.getByLabel('文档', { exact: true }).click();
+    await page.getByLabel('知识库', { exact: true }).click();
     await selectChoice(page.getByLabel('文档范围', { exact: true }), 'common', { timeout: 2000 });
     await expect(
       page.getByRole('button', { name: '文档 通用排障模板', exact: true }),
@@ -80,7 +80,7 @@ test('通用与系统文档分别查看，按范围新建，修改归属和切�
       0,
     );
     await selectChoice(page.getByLabel('文档范围', { exact: true }), ids.a);
-    await page.getByRole('button', { name: '新建文档', exact: true }).click();
+    await page.getByRole('button', { name: '新建笔记', exact: true }).click();
     await page.getByRole('button', { name: '文档属性', exact: true }).click();
     await expectSelectValue(page.getByLabel('关联系统', { exact: true }), ids.a);
     await page.getByLabel('文档标题', { exact: true }).fill('新排障记录');
@@ -97,7 +97,7 @@ test('通用与系统文档分别查看，按范围新建，修改归属和切�
     await app.close();
     app = await electron.launch({ args: ['.'], env });
     page = await app.firstWindow();
-    await page.getByLabel('文档', { exact: true }).click();
+    await page.getByLabel('知识库', { exact: true }).click();
     await selectChoice(page.getByLabel('文档范围', { exact: true }), 'common');
     await page.getByRole('button', { name: '文档 新排障记录', exact: true }).click();
     await page.getByRole('button', { name: '文档属性', exact: true }).click();

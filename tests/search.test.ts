@@ -72,9 +72,13 @@ test('跨模块搜索组合中文环境与资源信息，排除秘密和回收�
     expect.objectContaining({ kind: 'document', id: documentId }),
   ]);
   expect(store.globalSearch('%')).toEqual([expect.objectContaining({ kind: 'task', id: taskId })]);
-  store.mutate({ type: 'document.delete', id: documentId });
+  const { filename } = store.knowledge.file(documentId);
+  fs.renameSync(filename, filename + '.bak');
+  await store.knowledge.refresh();
   expect(store.globalSearch('连接池')).toEqual([]);
-  store.mutate({ type: 'document.restore', id: documentId });
+  fs.renameSync(filename + '.bak', filename);
+  await store.knowledge.refresh();
+  await store.knowledge.parsePending();
   expect(store.globalSearch('连接池')).toHaveLength(1);
   store.mutate({ type: 'system.save', id: systemId, name: '交易平台' });
   expect(store.globalSearch('订单平台 生产 Redis')).toEqual([]);

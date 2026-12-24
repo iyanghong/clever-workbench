@@ -1,3 +1,4 @@
+import { planFiles, defaultLimits, type ExportLimits } from './knowledge/export';
 import { connectionAddress, systemDocuments } from '../src/ledger-fields';
 import { text, type Store } from './store';
 import {
@@ -43,7 +44,15 @@ export class SystemExports {
     private store: Store,
     private vault: Vault,
     private files = new ExportFiles(store),
+    private limits: ExportLimits = defaultLimits,
   ) {}
+
+  preflight(options: SystemExportOptions) {
+    this.validate(options);
+    if (!options.includeDocuments) return [];
+    const records = systemDocuments(this.store.snapshot(), options.systemId);
+    return planFiles(this.store, records, this.limits).issues;
+  }
 
   validate(options: SystemExportOptions) {
     if (!options || typeof options !== 'object') throw new Error('导出选项无效。');
@@ -70,6 +79,14 @@ export class SystemExports {
     }
     if (options.taskStartDate && options.taskEndDate && options.taskStartDate > options.taskEndDate)
       throw new Error('开始日期不能晚于结束日期。');
+    if (
+      options.skipUnavailable !== undefined &&
+      (!Array.isArray(options.skipUnavailable) ||
+        options.skipUnavailable.some(
+          (key) => typeof key !== 'string' || !/^[0-9a-f]{64}$/.test(key),
+        ))
+    )
+      throw Error('待跳过的文件清单无效。');
     this.fileExtension(options);
   }
 
@@ -140,14 +157,24 @@ export class SystemExports {
         item.startedAt < last,
     );
     const records = options.includeDocuments ? systemDocuments(snapshot, system.id) : [];
+    const { issues, bundles } = planFiles(this.store, records, this.limits, true);
+    const skip = new Set(options.skipUnavailable ?? []);
+    if (issues.length !== skip.size || issues.some((item) => !skip.has(item.key)))
+      throw Error('资料包文件状态已变化或有文件无法读取，请重新预检并确认是否跳过。');
+    const images = new Map<string, Buffer>();
+    const copies = new Map<string, string>();
+    for (const [index, item] of records.entries()) {
+      if (!item.spaceId || bundles.get(item.id)?.markdown !== undefined)
+        copies.set(item.id, '文档/' + filename(item.title, index) + '.md');
+    }
     const documentLinks = (ids: string[] = []) =>
       ids
         .map((id) => {
-          const index = records.findIndex((d) => d.id === id);
+          const copy = copies.get(id);
           const doc = snapshot.documents.find((d) => d.id === id);
-          return index < 0
+          return !copy
             ? heading(doc?.title || '未命名文档')
-            : `[${heading(doc?.title || '未命名文档')}](${fileLink(`文档/${filename(records[index].title, index)}.md`)})`;
+            : `[${heading(doc?.title || '未命名文档')}](${fileLink(copy)})`;
         })
         .join('、');
     let overview = `# ${heading(system.name)} 系统总览\n\n本资料包含该系统的完整台账及所选任务、文档。导出时间采用 UTC。\n\n`;
@@ -371,11 +398,40 @@ export class SystemExports {
         '\n\n';
     }
     if (records.length) overview += '\n## 技术文档\n\n';
-    for (const [index, record] of records.entries()) {
-      const name = `文档/${filename(record.title, index)}.md`;
-      overview += `- [${heading(record.title || '未命名文档')}](${fileLink(name)})\n`;
+    for (const record of records) {
+      const copy = copies.get(record.id);
+      const bundle = bundles.get(record.id);
+      const issue = issues.find((i) => i.id === record.id);
+      const sources = [
+        ...(record.systemId === system.id ? ['系统归属'] : []),
+        ...services
+          .filter((s) => s.documentIds?.includes(record.id))
+          .map((s) => '服务 · ' + s.name),
+        ...snapshot.deploymentNodes
+          .filter(
+            (n) => services.some((s) => s.id === n.serviceId) && n.documentIds?.includes(record.id),
+          )
+          .map((n) => '部署节点 · ' + n.name),
+        ...operations.filter((o) => o.documentId === record.id).map((o) => '运维记录 · ' + o.name),
+      ];
+      overview +=
+        '### ' +
+        documentLinks([record.id]) +
+        '\n\n' +
+        table([
+          ['原文件名', record.relativePath?.split('/').at(-1) ?? '历史笔记'],
+          [
+            '知识空间',
+            snapshot.knowledgeSpaces?.find((s) => s.id === record.spaceId)?.name ?? '历史文档',
+          ],
+          ['文件类型', record.extension?.toUpperCase() ?? 'Markdown'],
+          ['来源', sources.join('、')],
+          ['包内位置', issue ? '已跳过 · ' + issue.reason : (bundle?.name ?? copy ?? '')],
+        ]);
+      if (!copy) continue;
+      if (bundle) for (const [name, bytes] of bundle.images) images.set(name, bytes);
       documents.push({
-        name,
+        name: copy,
         markdown:
           `# ${heading(record.title || '未命名文档')}\n\n` +
           table([
@@ -383,11 +439,18 @@ export class SystemExports {
             ['创建时间', date(record.createdAt)],
             ['更新时间', date(record.updatedAt)],
           ]) +
-          this.store.document(record.id).markdown,
+          (bundle?.markdown ?? this.store.document(record.id).markdown),
       });
     }
     documents.unshift({ name: '系统总览.md', markdown: overview });
-    return { documents, formats: options.formats, check: assertSession };
+    return {
+      documents,
+      formats: options.formats,
+      check: assertSession,
+      archive: records.length > 0,
+      images,
+      originals: [...bundles.values()].flatMap((bundle) => bundle.originals),
+    };
   }
 
   write(options: SystemExportOptions, target: string) {

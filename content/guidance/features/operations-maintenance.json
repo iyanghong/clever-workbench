@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "kind": "feature",
   "id": "operations-maintenance",
-  "revision": 2,
+  "revision": 3,
   "title": "记录运行作业与备份策略",
   "platforms": ["darwin", "win32"],
   "placements": ["ledger-operations"],
@@ -44,7 +44,7 @@
       "id": "delete",
       "title": "核对后删除",
       "action": "在详情点击“删除运维记录”，阅读确认弹窗；不确定时取消。",
-      "expectedResult": "取消保留记录，确认后从台账移除；该删除不进入任务或文档回收站。"
+      "expectedResult": "取消保留记录，确认后从台账移除；该删除不进入任务回收站。"
     }
   ],
   "completion": "作业或备份策略的类型、频率、状态、环境和关联对象可在清单及详情中正确查看。",

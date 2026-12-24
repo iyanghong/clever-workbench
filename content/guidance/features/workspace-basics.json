@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "kind": "feature",
   "id": "workspace-basics",
-  "revision": 1,
+  "revision": 2,
   "title": "从工作台开始记录",
   "platforms": [
     "darwin",
@@ -26,7 +26,7 @@
     {
       "id": "modules",
       "title": "切换工作模块",
-      "action": "点击侧栏的工作台、台账、任务、文档、工具或工作回顾。",
+      "action": "点击侧栏的工作台、台账、工作任务、知识库、工具或工作回顾。",
       "expectedResult": "主区域切换到对应功能；切换前会等待当前编辑保存，保存失败会停留并显示原因。"
     },
     {
@@ -57,13 +57,13 @@
       "id": "recent",
       "title": "继续最近文档",
       "action": "点击“最近文档”中的标题。",
-      "expectedResult": "打开该文档的正文继续编辑；“全部文档”可查看完整列表。"
+      "expectedResult": "在知识库打开对应笔记或文件资料。“全部文档”可查看当前知识空间。"
     },
     {
       "id": "write",
       "title": "开始一份方案",
       "action": "需要写新方案时点击首页“写一份方案”。",
-      "expectedResult": "立即创建并打开一份文档，标题、归属和正文可以稍后填写；关闭页面不是撤销创建，不需要的文档要在文档页删除。"
+      "expectedResult": "在默认知识空间创建 Markdown 笔记。标题、归属和正文可以稍后填写，不需要的笔记可从知识库移入系统废纸篓。"
     }
   ],
   "completion": "能从首页找到日常入口；创建的任务和文档在对应模块中可继续查看。",

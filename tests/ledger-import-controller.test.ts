@@ -226,3 +226,46 @@ test('credential expiry also cancels a pending submission containing a manually 
   ).toThrow();
   expect(store.snapshot().resources).toHaveLength(0);
 });
+
+test('从知识库提取 Word、Excel 和 CSV 时保留逐文件授权与原件版本，未确认不写入台账', async () => {
+  const { controller, store, id, systemId } = await setup();
+  controller.discard(id);
+  const { samples } = await import('./fixtures/knowledge-samples');
+  const kb = store.knowledge;
+  const root = kb.spaces.root(kb.spaces.get().id);
+  await samples(root);
+  await kb.refresh();
+  await kb.parsePending();
+  const find = (name: string) => store.snapshot().documents.find((d) => d.relativePath === name)!;
+  const chat = vi.spyOn(controller.runtime, 'chat');
+  const send = (fileId: string) =>
+    controller.analyzeRemote({ fileId, serviceRevision: 'test-revision', allow: true });
+  for (const name of ['手册.docx', '配置.xlsx', '交接.csv']) {
+    const doc = find(name);
+    const target = path.join(root, name);
+    const original = await fs.readFile(target);
+    const job = controller.chooseKnowledge(doc.id, systemId).job!;
+    await vi.waitFor(() => expect(controller.snapshot().job?.phase).toBe('ready'), {
+      timeout: 6000,
+    });
+    const status = controller.snapshot().job!;
+    expect(status).toMatchObject({ filename: name, systemId, kind: 'all' });
+    expect(status.sourceCount).toBeGreaterThan(0);
+    expect(JSON.stringify(status)).not.toContain(root);
+    expect(await fs.readFile(target)).toEqual(original);
+    if (name === '交接.csv') {
+      expect(doc.sensitivityStatus).toBe('pending-review');
+      expect(() => send(job.id)).toThrow('待审');
+      expect(JSON.stringify(status)).not.toContain('fictional-test-marker');
+    } else {
+      expect(() => send(job.id)).toThrow('请明确允许本文件发送到指定服务');
+      await fs.appendFile(target, '外部已改稿');
+      expect(() => send(job.id)).toThrow('文件已更改');
+    }
+    controller.discard(job.id);
+    expect(controller.snapshot().job).toBeNull();
+  }
+  expect(() => controller.chooseKnowledge(find('备份.pdf').id, systemId)).toThrow('仅支持');
+  expect(chat).not.toHaveBeenCalled();
+  expect(store.snapshot().accessEntries).toHaveLength(0);
+});

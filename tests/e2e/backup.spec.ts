@@ -90,6 +90,11 @@ test('恢复成功重建当前页面并锁定秘密，恢复前未返回的图�
       await window.desktop.initializeVault('fictional-restoration-password');
       await window.desktop.configureBackup('fictional-restoration-password');
       await window.desktop.mutate({
+        type: 'document.create',
+        tags: ['恢复校验'],
+        initial: { title: '独立同步', markdown: '目录重绑后的正文', content: { type: 'doc' } },
+      });
+      await window.desktop.mutate({
         type: 'task.create',
         draft: {
           title: '备份中的工作',
@@ -169,6 +174,25 @@ test('恢复成功重建当前页面并锁定秘密，恢复前未返回的图�
     await expect
       .poll(async () => (await page.evaluate(() => window.desktop.snapshot())).tasks.length)
       .toBe(2);
+    const banner = page.getByLabel('知识库恢复提示');
+    await expect(banner).toContainText('同步原文件');
+    await banner.getByRole('button', { name: '重新绑定本地目录' }).click();
+    await app.evaluate(
+      ({ dialog }, folder) => {
+        dialog.showOpenDialog = (async () => ({
+          canceled: false,
+          filePaths: [folder],
+        })) as typeof dialog.showOpenDialog;
+      },
+      path.join(directory, 'data', 'Knowledge'),
+    );
+    await page.locator('.knowledge-page').getByRole('button', { name: '重新绑定本地目录' }).click();
+    await expect(banner).toBeHidden();
+    await page.locator('.knowledge-page').getByText('独立同步', { exact: true }).first().click();
+    await expect(page.locator('.knowledge-page')).toContainText('目录重绑后的正文');
+    expect((await page.evaluate(() => window.desktop.snapshot())).documents[0].tags).toEqual([
+      '恢复校验',
+    ]);
   } finally {
     await app.close();
     await fs.rm(directory, { recursive: true, force: true });

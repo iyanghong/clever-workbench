@@ -2,91 +2,32 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { Readable } from 'node:stream';
 import ExcelJS from 'exceljs';
-import * as yauzl from 'yauzl';
+import { officeXml } from './knowledge/office-archive';
+import {
+  passwordLabel,
+  unsupportedLabel,
+  privateKeyStart,
+  urlCredentials,
+  queryCredentials,
+} from './knowledge/sensitive';
 import { XMLParser, XMLValidator } from 'fast-xml-parser';
 import type { ImportSource } from '../src/ledger-import-types';
 import type { ParsedLedgerFile } from './ledger-import-source';
 export { publicImportSources, type ParsedLedgerFile } from './ledger-import-source';
 
 const maxFile = 20 * 1024 ** 2;
-const maxExpanded = 64 * 1024 ** 2;
 const maxCells = 50_000;
-const passwordLabel = /^(?:密码|口令|password|passwd|pwd)(?:[（(].*[）)])?$/i;
-const unsupportedLabel =
-  /^(?:(?:访问|认证|API|access|auth)[ _-]?)?(?:token|私钥|private[ _-]?key|令牌|密钥|api[_-]?key|access[_-]?key|secret[_-]?key)$/i;
 const fieldLabel =
   /^(?:名称|系统|服务器|资源|账号|用户名|用户|密码|口令|地址|IP|环境|端口|用途|角色|备注|说明|url|name|username|password|address|port|environment)$/i;
 
 async function inspectOffice(buffer: Buffer, document: boolean) {
-  const zip = await new Promise<yauzl.ZipFile>((resolve, reject) => {
-    yauzl.fromBuffer(buffer, { lazyEntries: true, validateEntrySizes: true }, (error, value) => {
-      if (error || !value) reject(new Error('Office 文件不是有效的 ZIP 文档，请重新另存。'));
-      else resolve(value);
-    });
-  });
-  return new Promise<{ xml: string; relationships: string }>((resolve, reject) => {
-    let count = 0,
-      expanded = 0,
-      xml = '',
-      relationships = '';
-    const names = new Set<string>();
-    const fail = (error: unknown) => {
-      zip.close();
-      reject(error instanceof Error ? error : new Error('Office 文件无法读取。'));
-    };
-    zip.on('error', () => fail(new Error('Office 文件内容损坏，请重新另存。')));
-    zip.on('entry', (entry: yauzl.Entry) => {
-      if (
-        ++count > 2000 ||
-        entry.uncompressedSize > maxExpanded ||
-        path.posix.isAbsolute(entry.fileName) ||
-        entry.fileName.includes('\\') ||
-        entry.fileName.split('/').includes('..') ||
-        names.has(entry.fileName) ||
-        entry.generalPurposeBitFlag & 1
-      ) {
-        fail(new Error('Office 文件包含不支持的加密、路径或过多内容。'));
-        return;
-      }
-      names.add(entry.fileName);
-      if (entry.fileName.endsWith('/')) {
-        zip.readEntry();
-        return;
-      }
-      zip.openReadStream(entry, (error, stream) => {
-        if (error || !stream) {
-          fail(new Error('Office 文件内容无法解压。'));
-          return;
-        }
-        const parts: Buffer[] = [];
-        stream.on('data', (part: Buffer) => {
-          expanded += part.length;
-          if (expanded > maxExpanded) {
-            stream.destroy();
-            fail(new Error('文档解压后超过 64 MB，请拆分文件后重试。'));
-          } else if (
-            document &&
-            ['word/document.xml', 'word/_rels/document.xml.rels'].includes(entry.fileName)
-          )
-            parts.push(part);
-        });
-        stream.on('error', () => fail(new Error('Office 文件解压校验失败。')));
-        stream.on('end', () => {
-          if (parts.length) {
-            const value = Buffer.concat(parts).toString('utf8');
-            if (entry.fileName === 'word/document.xml') xml = value;
-            else relationships = value;
-          }
-          zip.readEntry();
-        });
-      });
-    });
-    zip.on('end', () => {
-      if (document && !xml) reject(new Error('文件不含 Word 正文，请选择 .docx 文档。'));
-      else resolve({ xml, relationships });
-    });
-    zip.readEntry();
-  });
+  const parts = await officeXml(
+    buffer,
+    (name) => document && ['word/document.xml', 'word/_rels/document.xml.rels'].includes(name),
+  );
+  const xml = parts.get('word/document.xml') ?? '';
+  if (document && !xml) throw Error('文件不含 Word 正文，请选择 .docx 文档。');
+  return { xml, relationships: parts.get('word/_rels/document.xml.rels') ?? '' };
 }
 
 export async function parseLedgerFile(filename: string): Promise<ParsedLedgerFile> {
@@ -340,7 +281,7 @@ export async function parseLedgerFile(filename: string): Promise<ParsedLedgerFil
   }
   let privateKey = false;
   for (const source of [...file.sources]) {
-    if (/-----BEGIN [^-]*PRIVATE KEY-----/.test(source.text)) privateKey = true;
+    if (privateKeyStart.test(source.text)) privateKey = true;
     if (privateKey) {
       source.hidden = 'unsupported';
       if (/-----END [^-]*PRIVATE KEY-----/.test(source.text)) privateKey = false;
@@ -368,10 +309,8 @@ export async function parseLedgerFile(filename: string): Promise<ParsedLedgerFil
       ...source.text.matchAll(
         /(?:token|api[_-]?key|私钥|令牌|密钥)\s*[：:=]\s*(?:[“"]([^”"\r\n]+)[”"]|([^\s，；;,\r\n]+))/gi,
       ),
-      ...source.text.matchAll(/[a-z][a-z0-9+.-]*:\/\/[^\s/:]+:([^\s@]+)@/gi),
-      ...source.text.matchAll(
-        /[?&](?:password|passwd|pwd|token|access_token|refresh_token|api_key|secret)=([^&#\s]+)/gi,
-      ),
+      ...source.text.matchAll(urlCredentials),
+      ...source.text.matchAll(queryCredentials),
     ];
     if (unsupported.length) {
       source.hidden = 'unsupported';

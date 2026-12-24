@@ -1,18 +1,25 @@
-import { useCallback, useEffect, useState } from 'react';
+import { KnowledgeSettings } from './KnowledgeSettings';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Button, Card, Checkbox, Input, InputNumber, Select, Switch, Tag } from 'antd';
 import {
   ArrowClockwiseIcon,
   LockKeyOpenIcon,
   PauseIcon,
+  PencilSimpleIcon,
   PlayIcon,
   PlusIcon,
   TrashIcon,
   WrenchIcon,
 } from '@phosphor-icons/react';
 import {
+  AGENT_PREFERENCE_CATEGORIES,
   isRemoteEndpointUrl,
   type AgentCapabilityKey,
+  type AgentConventionItem,
   type AgentEmbeddingDraft,
+  type AgentPreferenceCategory,
+  type AgentPreferences,
+  type AgentRerankerDraft,
   type AgentState,
   type ModelProvider,
   type ModelProviderDraft,
@@ -26,7 +33,7 @@ import { useVault } from '../vault/VaultProvider';
 import './agent.css';
 
 const capabilityMeta: Array<{ key: AgentCapabilityKey; label: string; desc: string }> = [
-  { key: 'documentsRead', label: '技术文档只读', desc: '允许搜索与分段读取未排除的技术文档 Markdown' },
+  { key: 'documentsRead', label: '知识文档只读', desc: '允许搜索和分段读取已授权的知识文档' },
   {
     key: 'ledgerDetailRead',
     label: '台账非凭据详情',
@@ -40,6 +47,11 @@ const capabilityMeta: Array<{ key: AgentCapabilityKey; label: string; desc: stri
     desc: '允许调用数据格式、配置对比、表格、文本、时间工具',
   },
   { key: 'hostWrite', label: '新建任务与文档', desc: '允许发起新建请求，仍须在对话内逐次人工确认' },
+  {
+    key: 'hostEdit',
+    label: '修订已有文档与追加进展',
+    desc: '允许发起局部文档修订、关联文档引用与任务进展追加，仍须行级 Diff 逐次确认',
+  },
 ];
 
 const protocolLabels: Record<ModelProviderProtocol, string> = {
@@ -78,6 +90,31 @@ export function AgentSettings() {
   });
   const [embedTesting, setEmbedTesting] = useState(false);
 
+  // Reranker form state
+  const [rerankDraft, setRerankDraft] = useState<AgentRerankerDraft>({
+    enabled: false,
+    source: 'provider',
+    providerId: null,
+    baseUrl: '',
+    model: '',
+    apiKey: '',
+    confirmCloudConsent: false,
+  });
+  const [rerankTesting, setRerankTesting] = useState(false);
+
+  // Work preferences form state
+  const [prefsDraft, setPrefsDraft] = useState<AgentPreferences>({
+    guidelines: '',
+    conventions: [],
+  });
+  const prefsDirtyRef = useRef(false);
+  const [newConvCategory, setNewConvCategory] = useState<AgentPreferenceCategory>('术语别名');
+  const [newConvContent, setNewConvContent] = useState('');
+  const [editingConvId, setEditingConvId] = useState<string | null>(null);
+  const [editingConvCategory, setEditingConvCategory] =
+    useState<AgentPreferenceCategory>('术语别名');
+  const [editingConvContent, setEditingConvContent] = useState('');
+
   const load = useCallback(async () => {
     try {
       const [agentState, marketState, snap] = await Promise.all([
@@ -100,6 +137,23 @@ export function AgentSettings() {
         clearApiKey: false,
         confirmCloudConsent: Boolean(emb.cloudConsentAt),
       }));
+      const rr = agentState.settings.reranker;
+      setRerankDraft((prev) => ({
+        ...prev,
+        enabled: rr.enabled,
+        source: rr.source,
+        providerId: rr.providerId,
+        baseUrl: rr.baseUrl,
+        model: rr.model,
+        apiKey: '',
+        clearApiKey: false,
+        confirmCloudConsent: Boolean(rr.cloudConsentAt),
+      }));
+      setPrefsDraft((prev) =>
+        prefsDirtyRef.current
+          ? { ...prev, conventions: agentState.settings.preferences.conventions }
+          : agentState.settings.preferences,
+      );
     } catch (cause) {
       setError(cleanIpcError(cause));
     }
@@ -118,6 +172,7 @@ export function AgentSettings() {
       if (!status.unlocked) {
         setEditingProvider((prev) => (prev ? { ...prev, apiKey: '' } : prev));
         setEmbedDraft((prev) => ({ ...prev, apiKey: '' }));
+        setRerankDraft((prev) => ({ ...prev, apiKey: '' }));
       }
     });
     return () => {
@@ -252,7 +307,7 @@ export function AgentSettings() {
     );
   }
 
-  const embedEligibleProviders = state.providers.filter((p) => p.protocol !== 'anthropic');
+  const openAiCompatibleProviders = state.providers.filter((p) => p.protocol !== 'anthropic');
   const embedTargetUrl =
     embedDraft.source === 'provider'
       ? (state.providers.find((p) => p.id === embedDraft.providerId)?.baseUrl ?? '')
@@ -260,6 +315,13 @@ export function AgentSettings() {
         ? (embedDraft.baseUrl ?? '')
         : (embedDraft.baseUrl || 'http://127.0.0.1:11434');
   const embedIsRemote = isRemoteEndpointUrl(embedTargetUrl);
+  const rerankTargetUrl =
+    rerankDraft.source === 'provider'
+      ? (state.providers.find((p) => p.id === rerankDraft.providerId)?.baseUrl ?? '')
+      : rerankDraft.source === 'custom'
+        ? (rerankDraft.baseUrl ?? '')
+        : rerankDraft.baseUrl || 'http://127.0.0.1:11434/v1';
+  const rerankIsRemote = isRemoteEndpointUrl(rerankTargetUrl);
 
   const systemNames = new Map((snapshot?.systems ?? []).map((s) => [s.id, s.name]));
   const docNames = new Map((snapshot?.documents ?? []).map((d) => [d.id, d.title || '未命名文档']));
@@ -485,7 +547,7 @@ export function AgentSettings() {
         <h4 style={{ marginTop: 14, marginBottom: 6 }}>禁止 Agent 读取与索引的敏感对象</h4>
         {!state.settings.excludedSystemIds.length && !state.settings.excludedDocumentIds.length ? (
           <p className="field-hint">
-            当前没有排除项。可在任意系统台账或技术文档页顶部点击“排除 Agent”进行标记。
+            当前没有排除项。可在任意系统台账或知识文档页顶部点击“排除 Agent”进行标记。
           </p>
         ) : (
           <div className="agent-settings-list">
@@ -515,7 +577,7 @@ export function AgentSettings() {
             {state.settings.excludedDocumentIds.map((docId) => (
               <div key={`doc:${docId}`} className="agent-settings-row">
                 <div className="agent-settings-row-info">
-                  <strong>技术文档：{docNames.get(docId) ?? docId}</strong>
+                  <strong>知识文档：{docNames.get(docId) ?? docId}</strong>
                   <small>该文档不会被 Agent 读取，也不会进入知识索引。</small>
                 </div>
                 <Button
@@ -539,6 +601,7 @@ export function AgentSettings() {
         )}
       </Card>
 
+      <KnowledgeSettings state={state} spaces={snapshot?.knowledgeSpaces ?? []} reload={load} />
       {/* 3. Decoupled Hybrid Knowledge Index (RAG) */}
       <Card className="settings-tab-panel">
         <div
@@ -568,7 +631,10 @@ export function AgentSettings() {
               {
                 {
                   idle: '空闲',
-                  indexing: '正在增量索引…',
+                  indexing:
+                    state.settings.embedding.enabled && state.indexStatus.chunkCount > 0
+                      ? `正在计算向量（${state.indexStatus.vectorCount}/${state.indexStatus.chunkCount}）…`
+                      : '正在增量索引…',
                   paused: '已暂停',
                   error: `出错：${state.indexStatus.error ?? '未知错误'}`,
                 }[state.indexStatus.state]
@@ -578,6 +644,12 @@ export function AgentSettings() {
                 : ''}
               {state.indexStatus.dimensions ? `（${state.indexStatus.dimensions} 维）` : ''}
             </small>
+            {state.indexStatus.needsVectorRebuild && (
+              <small style={{ color: 'var(--accent)' }}>
+                {state.indexStatus.rebuildReason ??
+                  '索引分块结构已升级，请点击「重建索引」一键重算向量（期间自动走关键词检索）。'}
+              </small>
+            )}
           </div>
           <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
             <Button
@@ -598,6 +670,38 @@ export function AgentSettings() {
             >
               {state.indexStatus.state === 'paused' ? '恢复索引' : '暂停索引'}
             </Button>
+            {state.settings.embedding.enabled &&
+              !state.indexStatus.needsVectorRebuild &&
+              state.indexStatus.vectorCount > 0 &&
+              state.indexStatus.chunkCount > state.indexStatus.vectorCount && (
+                <Button
+                  size="small"
+                  type="primary"
+                  icon={<PlayIcon size={14} />}
+                  disabled={Boolean(busy)}
+                  onClick={() =>
+                    void runAction(
+                      '正在补算剩余向量…',
+                      async () => {
+                        const needsKey =
+                          (state.settings.embedding.source === 'custom' &&
+                            Boolean(state.settings.embedding.hasApiKey)) ||
+                          (state.settings.embedding.source === 'provider' &&
+                            Boolean(
+                              state.providers.find(
+                                (p) => p.id === state.settings.embedding.providerId,
+                              )?.hasApiKey,
+                            ));
+                        if (!(await ensureVaultIfNeeded(needsKey))) return;
+                        await window.desktop.agent.rebuildIndex({ resume: true });
+                      },
+                      '剩余向量补算完成。',
+                    )
+                  }
+                >
+                  补算剩余（{state.indexStatus.chunkCount - state.indexStatus.vectorCount}）
+                </Button>
+              )}
             <Button
               size="small"
               icon={<ArrowClockwiseIcon size={14} />}
@@ -687,8 +791,14 @@ export function AgentSettings() {
                 style={{ width: '100%', marginTop: 4 }}
                 value={embedDraft.providerId ?? undefined}
                 placeholder="请选择支持 /embeddings 的服务"
-                onChange={(providerId) => setEmbedDraft((prev) => ({ ...prev, providerId }))}
-                options={embedEligibleProviders.map((p) => ({
+                onChange={(providerId) =>
+                  setEmbedDraft((prev) => ({
+                    ...prev,
+                    providerId,
+                    confirmCloudConsent: false,
+                  }))
+                }
+                options={openAiCompatibleProviders.map((p) => ({
                   value: p.id,
                   label: `${p.name} (${protocolLabels[p.protocol]})`,
                 }))}
@@ -707,26 +817,48 @@ export function AgentSettings() {
                     : 'https://api.openai.com/v1'
                 }
                 value={embedDraft.baseUrl}
-                onChange={(e) => setEmbedDraft((prev) => ({ ...prev, baseUrl: e.target.value }))}
+                onChange={(e) =>
+                  setEmbedDraft((prev) => ({
+                    ...prev,
+                    baseUrl: e.target.value,
+                    confirmCloudConsent: false,
+                  }))
+                }
               />
             </label>
           )}
 
           {embedDraft.source === 'custom' && (
-            <label>
-              Embedding API Key（留空保持已保存密钥）
-              <Input.Password
-                aria-label="Embedding API Key"
-                autoComplete="off"
-                placeholder={
-                  state.settings.embedding.hasApiKey ? '已加密保存，输入新密钥可覆盖' : '可选'
-                }
-                value={embedDraft.apiKey}
-                onChange={(e) =>
-                  setEmbedDraft((prev) => ({ ...prev, apiKey: e.target.value, clearApiKey: false }))
-                }
-              />
-            </label>
+            <>
+              <label>
+                Embedding API Key（留空保持已保存密钥）
+                <Input.Password
+                  aria-label="Embedding API Key"
+                  autoComplete="off"
+                  placeholder={
+                    state.settings.embedding.hasApiKey ? '已加密保存，输入新密钥可覆盖' : '可选'
+                  }
+                  value={embedDraft.apiKey}
+                  onChange={(e) =>
+                    setEmbedDraft((prev) => ({
+                      ...prev,
+                      apiKey: e.target.value,
+                      clearApiKey: false,
+                    }))
+                  }
+                />
+              </label>
+              {state.settings.embedding.hasApiKey && !embedDraft.apiKey && (
+                <Checkbox
+                  checked={Boolean(embedDraft.clearApiKey)}
+                  onChange={(e) =>
+                    setEmbedDraft((prev) => ({ ...prev, clearApiKey: e.target.checked }))
+                  }
+                >
+                  保存时清除已保存的 Embedding API Key
+                </Checkbox>
+              )}
+            </>
           )}
 
           <label>
@@ -751,7 +883,7 @@ export function AgentSettings() {
                   setEmbedDraft((prev) => ({ ...prev, confirmCloudConsent: e.target.checked }))
                 }
               >
-                我已了解：启用云端向量索引后，未被排除的技术文档、台账非凭据摘要、任务与操作指引切片将发送至该
+                我已了解：启用云端向量索引后，授权范围内的知识文档、台账非凭据摘要、任务与操作指引切片将发送至该
                 Embedding 服务计算向量（绝不含受保护凭据）。
               </Checkbox>
             </div>
@@ -804,6 +936,418 @@ export function AgentSettings() {
               保存向量配置
             </Button>
           </div>
+
+          <details
+            className="agent-rerank-details"
+            open={state.settings.reranker.enabled || undefined}
+          >
+            <summary>
+              <strong>重排模型（Rerank，可选）</strong>
+              <Tag color={state.settings.reranker.enabled ? 'blue' : 'default'}>
+                {state.settings.reranker.enabled ? '已启用精排' : '默认关闭（本地混合评分）'}
+              </Tag>
+            </summary>
+            <div className="agent-settings-list" style={{ marginTop: 10 }}>
+              <small className="field-hint">
+                兼容主流 /rerank 协议（SiliconFlow / Jina / Cohere /
+                本机回环服务）。仅对混合召回候选集做精排，切换重排模型无需重建向量索引；失败或未配置时静默降级为改进版
+                RRF 混合评分。
+              </small>
+              <div className="agent-settings-toggle">
+                <div className="agent-settings-row-info">
+                  <strong>启用候选结果重排</strong>
+                  <small>关闭后仅使用本地改进版 RRF（融合标题、上下文与时效加权）。</small>
+                </div>
+                <Switch
+                  aria-label="启用候选结果重排"
+                  checked={rerankDraft.enabled}
+                  onChange={(checked) => setRerankDraft((prev) => ({ ...prev, enabled: checked }))}
+                />
+              </div>
+
+              <label>
+                重排服务来源
+                <Select
+                  aria-label="重排服务来源"
+                  style={{ width: '100%', marginTop: 4 }}
+                  value={rerankDraft.source}
+                  onChange={(source) =>
+                    setRerankDraft((prev) => ({
+                      ...prev,
+                      source,
+                      confirmCloudConsent: false,
+                    }))
+                  }
+                  options={[
+                    { value: 'provider', label: '复用已配置的 OpenAI 兼容服务' },
+                    { value: 'custom', label: '单独配置 /rerank 服务与密钥' },
+                    { value: 'ollama', label: '本机回环重排服务（不外发）' },
+                  ]}
+                />
+              </label>
+
+              {rerankDraft.source === 'provider' && (
+                <label>
+                  选择已有服务
+                  <Select
+                    aria-label="选择重排模型服务"
+                    style={{ width: '100%', marginTop: 4 }}
+                    value={rerankDraft.providerId ?? undefined}
+                    placeholder="请选择支持 /rerank 的模型服务"
+                    onChange={(providerId) =>
+                      setRerankDraft((prev) => ({
+                        ...prev,
+                        providerId,
+                        confirmCloudConsent: false,
+                      }))
+                    }
+                    options={openAiCompatibleProviders.map((p) => ({
+                      value: p.id,
+                      label: `${p.name} (${protocolLabels[p.protocol]})`,
+                    }))}
+                  />
+                </label>
+              )}
+
+              {rerankDraft.source !== 'provider' && (
+                <label>
+                  重排接口地址
+                  <Input
+                    aria-label="重排接口地址"
+                    placeholder={
+                      rerankDraft.source === 'ollama'
+                        ? 'http://127.0.0.1:11434/v1'
+                        : 'https://api.siliconflow.cn/v1'
+                    }
+                    value={rerankDraft.baseUrl}
+                    onChange={(e) =>
+                      setRerankDraft((prev) => ({
+                        ...prev,
+                        baseUrl: e.target.value,
+                        confirmCloudConsent: false,
+                      }))
+                    }
+                  />
+                </label>
+              )}
+
+              {rerankDraft.source === 'custom' && (
+                <>
+                  <label>
+                    重排 API Key（Vault 加密保存，留空保持不变）
+                    <Input.Password
+                      aria-label="重排 API Key"
+                      autoComplete="off"
+                      placeholder={
+                        state.settings.reranker.hasApiKey ? '已加密保存，输入新密钥可覆盖' : '可选'
+                      }
+                      value={rerankDraft.apiKey}
+                      onChange={(e) =>
+                        setRerankDraft((prev) => ({
+                          ...prev,
+                          apiKey: e.target.value,
+                          clearApiKey: false,
+                        }))
+                      }
+                    />
+                  </label>
+                  {state.settings.reranker.hasApiKey && !rerankDraft.apiKey && (
+                    <Checkbox
+                      checked={Boolean(rerankDraft.clearApiKey)}
+                      onChange={(e) =>
+                        setRerankDraft((prev) => ({ ...prev, clearApiKey: e.target.checked }))
+                      }
+                    >
+                      保存时清除已保存的重排 API Key
+                    </Checkbox>
+                  )}
+                </>
+              )}
+
+              <label>
+                重排模型名称
+                <Input
+                  aria-label="重排模型名称"
+                  placeholder="例如：BAAI/bge-reranker-v2-m3 或 Qwen/Qwen3-Reranker-8B"
+                  value={rerankDraft.model}
+                  onChange={(e) => setRerankDraft((prev) => ({ ...prev, model: e.target.value }))}
+                />
+              </label>
+
+              {rerankDraft.enabled && rerankIsRemote && (
+                <div className="agent-consent-box">
+                  <Checkbox
+                    checked={Boolean(rerankDraft.confirmCloudConsent)}
+                    onChange={(e) =>
+                      setRerankDraft((prev) => ({
+                        ...prev,
+                        confirmCloudConsent: e.target.checked,
+                      }))
+                    }
+                  >
+                    我已了解：启用云端重排服务后，每次知识检索的候选普通文本切片将发送至该重排服务打分（绝不含受保护凭据与敏感排除对象）。
+                  </Checkbox>
+                </div>
+              )}
+
+              <div style={{ display: 'flex', gap: 8 }}>
+                <Button
+                  disabled={rerankTesting || Boolean(busy) || !rerankDraft.model.trim()}
+                  onClick={async () => {
+                    setError('');
+                    setNotice('');
+                    const needsKey =
+                      (rerankDraft.source === 'custom' &&
+                        !rerankDraft.apiKey?.trim() &&
+                        Boolean(state.settings.reranker.hasApiKey)) ||
+                      (rerankDraft.source === 'provider' &&
+                        Boolean(
+                          state.providers.find((p) => p.id === rerankDraft.providerId)?.hasApiKey,
+                        ));
+                    if (!(await ensureVaultIfNeeded(needsKey))) return;
+                    setRerankTesting(true);
+                    try {
+                      const res = await window.desktop.agent.testReranker(rerankDraft);
+                      setNotice(
+                        `重排测试成功（${res.latencyMs} ms，首位命中索引 ${res.topIndex}，分数 ${res.score.toFixed(3)}）。`,
+                      );
+                    } catch (cause) {
+                      setError(cleanIpcError(cause));
+                    } finally {
+                      setRerankTesting(false);
+                    }
+                  }}
+                >
+                  {rerankTesting ? '测试中…' : '测试重排'}
+                </Button>
+                <Button
+                  type="primary"
+                  disabled={Boolean(busy)}
+                  onClick={() =>
+                    void runAction(
+                      '正在保存重排配置…',
+                      async () => {
+                        const needsKey =
+                          rerankDraft.source === 'custom' && Boolean(rerankDraft.apiKey?.trim());
+                        if (!(await ensureVaultIfNeeded(needsKey))) return;
+                        await window.desktop.agent.saveReranker(rerankDraft);
+                      },
+                      '重排模型配置已保存（无需重建向量索引）。',
+                    )
+                  }
+                >
+                  保存重排配置
+                </Button>
+              </div>
+            </div>
+          </details>
+        </div>
+      </Card>
+
+      {/* 4. Transparent Agent Work Preferences */}
+      <Card className="settings-tab-panel">
+        <h3>Agent 工作偏好</h3>
+        <p className="field-hint">
+          透明维护你的回答守则与个人常用约定（如术语别名、排查习惯、输出格式），随完整加密备份跨设备迁移；具体系统的配置、地址与排障结论仍请沉淀到技术台账或知识文档，绝不存放受保护凭据。
+        </p>
+
+        <div className="agent-settings-list">
+          <label>
+            回答守则（选填，{prefsDraft.guidelines.length}/1000 字）
+            <Input.TextArea
+              aria-label="Agent 回答守则"
+              rows={3}
+              maxLength={1000}
+              placeholder="例如：回答先给结论和风险提醒；涉及生产 SQL 变更必须附带查询验证语句与回滚语句。"
+              value={prefsDraft.guidelines}
+              onChange={(e) => {
+                prefsDirtyRef.current = true;
+                setPrefsDraft((prev) => ({ ...prev, guidelines: e.target.value }));
+              }}
+            />
+          </label>
+
+          <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
+            <Button
+              type="primary"
+              size="small"
+              disabled={Boolean(busy)}
+              onClick={() =>
+                void runAction(
+                  '正在保存回答守则…',
+                  async () => {
+                    await window.desktop.agent.updateSettings({ preferences: prefsDraft });
+                    prefsDirtyRef.current = false;
+                  },
+                  'Agent 回答守则已保存。',
+                )
+              }
+            >
+              保存回答守则
+            </Button>
+          </div>
+
+          <h4 style={{ marginTop: 6, marginBottom: 4 }}>
+            常用约定条目（{prefsDraft.conventions.length}/30 条）
+          </h4>
+
+          <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+            <Select
+              aria-label="约定分类"
+              style={{ width: 120 }}
+              value={newConvCategory}
+              onChange={(val) => setNewConvCategory(val)}
+              options={AGENT_PREFERENCE_CATEGORIES.map((c) => ({ value: c, label: c }))}
+            />
+            <Input
+              aria-label="新增常用约定内容"
+              style={{ flex: 1, minWidth: 180 }}
+              maxLength={200}
+              placeholder="例如：「数运」指数字运营系统；或：默认使用简体中文分点汇报"
+              value={newConvContent}
+              onChange={(e) => setNewConvContent(e.target.value)}
+            />
+            <Button
+              icon={<PlusIcon size={14} />}
+              disabled={
+                Boolean(busy) || !newConvContent.trim() || prefsDraft.conventions.length >= 30
+              }
+              onClick={() => {
+                const text = newConvContent.trim();
+                if (!text) return;
+                const nextItem: AgentConventionItem = {
+                  id: crypto.randomUUID(),
+                  category: newConvCategory,
+                  content: text,
+                  createdAt: Date.now(),
+                };
+                const nextPrefs: AgentPreferences = {
+                  ...prefsDraft,
+                  conventions: [...prefsDraft.conventions, nextItem],
+                };
+                setNewConvContent('');
+                void runAction(
+                  '正在添加常用约定…',
+                  async () => {
+                    await window.desktop.agent.updateSettings({ preferences: nextPrefs });
+                  },
+                  '已新增常用约定。',
+                );
+              }}
+            >
+              添加
+            </Button>
+          </div>
+
+          {!prefsDraft.conventions.length ? (
+            <p className="field-hint">
+              暂无常用约定条目。你也可以在对话中说“以后记住……”，确认审批卡片后自动添加到这里。
+            </p>
+          ) : (
+            <div className="agent-settings-list" style={{ marginTop: 4 }}>
+              {prefsDraft.conventions.map((item) => (
+                <div key={item.id} className="agent-settings-row">
+                  {editingConvId === item.id ? (
+                    <div style={{ display: 'flex', gap: 6, flex: 1, flexWrap: 'wrap' }}>
+                      <Select
+                        aria-label="编辑约定分类"
+                        size="small"
+                        style={{ width: 112 }}
+                        value={editingConvCategory}
+                        onChange={(val) => setEditingConvCategory(val)}
+                        options={AGENT_PREFERENCE_CATEGORIES.map((c) => ({ value: c, label: c }))}
+                      />
+                      <Input
+                        aria-label="编辑约定内容"
+                        size="small"
+                        style={{ flex: 1, minWidth: 160 }}
+                        maxLength={200}
+                        value={editingConvContent}
+                        onChange={(e) => setEditingConvContent(e.target.value)}
+                      />
+                      <Button
+                        size="small"
+                        type="primary"
+                        disabled={Boolean(busy) || !editingConvContent.trim()}
+                        onClick={() => {
+                          const content = editingConvContent.trim();
+                          if (!content) return;
+                          const nextPrefs: AgentPreferences = {
+                            ...prefsDraft,
+                            conventions: prefsDraft.conventions.map((c) =>
+                              c.id === item.id
+                                ? { ...c, category: editingConvCategory, content }
+                                : c,
+                            ),
+                          };
+                          setEditingConvId(null);
+                          void runAction(
+                            '正在保存约定修改…',
+                            async () => {
+                              await window.desktop.agent.updateSettings({ preferences: nextPrefs });
+                            },
+                            '已更新该条常用约定。',
+                          );
+                        }}
+                      >
+                        保存
+                      </Button>
+                      <Button
+                        size="small"
+                        disabled={Boolean(busy)}
+                        onClick={() => setEditingConvId(null)}
+                      >
+                        取消
+                      </Button>
+                    </div>
+                  ) : (
+                    <>
+                      <div className="agent-settings-row-info">
+                        <strong>
+                          <Tag>{item.category}</Tag> {item.content}
+                        </strong>
+                      </div>
+                      <div style={{ display: 'flex', gap: 6 }}>
+                        <Button
+                          size="small"
+                          aria-label={`编辑常用约定 ${item.content}`}
+                          icon={<PencilSimpleIcon size={14} />}
+                          disabled={Boolean(busy)}
+                          onClick={() => {
+                            setEditingConvId(item.id);
+                            setEditingConvCategory(item.category);
+                            setEditingConvContent(item.content);
+                          }}
+                        />
+                        <Button
+                          size="small"
+                          danger
+                          aria-label={`删除常用约定 ${item.content}`}
+                          icon={<TrashIcon size={14} />}
+                          disabled={Boolean(busy)}
+                          onClick={() => {
+                            const nextPrefs: AgentPreferences = {
+                              ...prefsDraft,
+                              conventions: prefsDraft.conventions.filter((c) => c.id !== item.id),
+                            };
+                            void runAction(
+                              '正在删除常用约定…',
+                              async () => {
+                                await window.desktop.agent.updateSettings({
+                                  preferences: nextPrefs,
+                                });
+                              },
+                              '已移除该条约定。',
+                            );
+                          }}
+                        />
+                      </div>
+                    </>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
         </div>
       </Card>
 
@@ -965,7 +1509,7 @@ export function AgentSettings() {
                   }
                 >
                   我已了解：使用此云端模型服务对话时，Agent
-                  读取的技术文档、台账非凭据详情与工具结果将发送至该服务（绝不包含受保护的密码、Token
+                  读取的知识文档、台账非凭据详情与工具结果将发送至该服务（绝不包含受保护的密码、Token
                   或私钥）。
                 </Checkbox>
               </div>

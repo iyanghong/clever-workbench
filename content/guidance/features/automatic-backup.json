@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "kind": "feature",
   "id": "automatic-backup",
-  "revision": 2,
+  "revision": 3,
   "title": "启用、检查与重试自动备份",
   "platforms": ["darwin", "win32"],
   "placements": ["settings-backup"],
@@ -10,11 +10,15 @@
   "prerequisites": {
     "items": [
       "准备独立备份密码；第一次启用时可按提示设置，取消配置则本次开关不启用。",
-      "选择自己可访问、空间充足的备份目录；应用退出后没有独立的后台备份服务。"
+      "选择自己可访问、空间充足的备份目录；应用退出后没有独立的后台备份服务。",
+      "自动备份也不包含知识空间原件。请为每个挂载目录单独安排文件备份或同步。"
     ],
     "notApplicableReason": ""
   },
-  "entry": { "label": "设置 → 备份与恢复 → 自动加密备份", "target": "settings-backup" },
+  "entry": {
+    "label": "设置 → 备份与恢复 → 自动加密备份",
+    "target": "settings-backup"
+  },
   "steps": [
     {
       "id": "enable",

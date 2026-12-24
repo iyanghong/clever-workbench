@@ -64,5 +64,5 @@ export function useAutosave<T>(
     },
     [],
   );
-  return { value, change, flush, status };
+  return { value, change, flush, status, dirty };
 }

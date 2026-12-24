@@ -21,6 +21,7 @@ import { useAutosave } from '../shared/useAutosave';
 import { Editor } from './Editor';
 import { TaskTimeField } from '../shared/TaskTimeField';
 import { TaskTagPicker, TaskTagChips } from '../features/tasks/TaskTags';
+import { TaskCaptureAgentButton } from '../features/agent/AgentLauncher';
 import { taskTimeBoundary } from '../task-time';
 export function Detail({
   task,
@@ -153,6 +154,18 @@ export function Detail({
       <header className="detail-toolbar">
         <span className="eyebrow">{task ? '任务详情' : '新建记录'}</span>
         <div className="spacer" />
+        {task && !deleted && (
+          <TaskCaptureAgentButton
+            taskId={task.id}
+            title={value.title || task.title}
+            systemId={value.systemId}
+            systemName={
+              value.systemId
+                ? snapshot.systems.find((s) => s.id === value.systemId)?.name
+                : undefined
+            }
+          />
+        )}
         <Button
           htmlType="submit"
           type="text"

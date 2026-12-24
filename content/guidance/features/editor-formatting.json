@@ -2,17 +2,18 @@
   "schemaVersion": 1,
   "kind": "feature",
   "id": "editor-formatting",
-  "revision": 1,
+  "revision": 2,
   "title": "共用编辑器：文字与排版",
   "platforms": [
     "darwin",
-    "win32"
+    "win32",
+    "linux"
   ],
   "placements": [
     "documents",
     "tasks"
   ],
-  "purpose": "在任务与文档中使用同一套即时排版和 Markdown 源码编辑能力。",
+  "purpose": "在任务与 Markdown 笔记中使用即时排版和源码编辑。",
   "prerequisites": {
     "items": [
       "使用本机工作资料；需要试操作时，先使用示例对象。"
@@ -20,7 +21,7 @@
     "notApplicableReason": ""
   },
   "entry": {
-    "label": "任务详情或文档详情 → 正文编辑器",
+    "label": "任务详情或知识库 → Markdown 正文编辑器",
     "target": "documents"
   },
   "steps": [
@@ -76,7 +77,7 @@
       },
       {
         "question": "指引的“前往功能”会新建文章吗？",
-        "answer": "不会。它进入文档页；选择或创建正文对象后再操作。任务中的同一篇指引仍适用于任务正文。"
+        "answer": "不会。选择“前往功能”只打开知识库。选中 Markdown 笔记后即可操作，任务正文也可使用同样的编辑功能。"
       },
       {
         "question": "查看回收站内容能修改吗？",

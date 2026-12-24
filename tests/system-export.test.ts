@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import yauzl from 'yauzl';
+import { legacyDocument } from './fixtures/legacy-documents';
 import { Store } from '../electron/store';
 import { Vault } from '../electron/vault';
 import { SystemExports } from '../electron/system-export';
@@ -227,7 +228,7 @@ test('可排除文档和任务，按本地开始日期含首尾筛选任务，�
     ).rejects.toThrow();
     expect(fs.readFileSync(target)).toEqual(before);
   }
-  store.mutate({ type: 'document.delete', id: documentId });
+  await store.knowledge.trash(documentId, (filename) => fs.promises.unlink(filename));
   expect(await exporter.write({ ...options, includeDocuments: true }, target)).toEqual({
     path: target,
     files: 1,
@@ -457,9 +458,13 @@ test('Markdown 系统资料包包含独立文档、任务、图片和所选密�
     [b, '其他系统', 'excluded-system-marker', false],
     [null, '通用模板', 'excluded-common-marker', false],
   ] as const) {
+    if (markdown.includes('workbench-asset:')) {
+      legacyDocument(store, title, markdown, { systemId });
+      continue;
+    }
     const id = store.mutate({ type: 'document.create', context: { systemId } }).createdId!;
     store.mutate({ ...store.document(id), type: 'document.edit', title, markdown });
-    if (deleted) store.mutate({ type: 'document.delete', id });
+    if (deleted) await store.knowledge.trash(id, (filename) => fs.promises.unlink(filename));
   }
   store.mutate({
     type: 'task.create',
@@ -739,4 +744,146 @@ test('新台账范围、节点、运维和任务历史进入导出与完整备�
     prod,
     testing,
   ]);
+});
+
+test('交接包按原格式导出系统和运维引用的资料，安全保留相对图片、来源和跳过清单', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cwb-raw-export-'));
+  roots.push(root);
+  const store = new Store(root);
+  stores.push(store);
+  const vault = new Vault(store);
+  vaults.push(vault);
+  const kb = store.knowledge,
+    space = kb.spaces.get(),
+    folder = kb.spaces.root(space.id);
+  const { samples } = await import('./fixtures/knowledge-samples');
+  await samples(folder);
+  const systemId = store.mutate({ type: 'system.save', name: '门户' }).createdId!;
+  fs.mkdirSync(path.join(folder, 'assets'));
+  fs.copyFileSync(path.join(folder, '图片.png'), path.join(folder, 'assets', '现 场.png'));
+  const body = '# 图文说明\r\n\r\n![图](./assets/现%20场.png)\r\n';
+  const id = store.mutate({
+    type: 'document.create',
+    context: { systemId },
+    initial: { title: '图文', markdown: body, content: emptyContent() },
+  }).createdId!;
+  await kb.refresh();
+  const find = (name: string) => store.snapshot().documents.find((d) => d.relativePath === name)!;
+  const names = ['备份.pdf', '演示.pptx', '配置.xlsx', '老文档.doc', '图片.png'];
+  store.mutate({
+    type: 'service.save',
+    systemId,
+    name: '服务甲',
+    documentIds: [id, ...names.map((n) => find(n).id)],
+  });
+  const wordId = find('手册.docx').id;
+  store.mutate({
+    type: 'operation.save',
+    value: {
+      systemId,
+      environmentId: null,
+      serviceId: null,
+      resourceId: null,
+      documentId: wordId,
+      name: '每周归档',
+      kind: 'backup',
+      frequency: '每周',
+      status: 'active',
+      notes: '',
+    },
+  });
+  const options: SystemExportOptions = {
+    systemId,
+    formats: ['markdown'],
+    secretKinds: [],
+    includeDocuments: true,
+    includeTasks: false,
+  };
+  const exporter = new SystemExports(store, vault);
+  const target = path.join(root, '原件.zip');
+  expect(exporter.preflight(options)).toEqual([]);
+  await exporter.write(options, target);
+  const entries = await files(target);
+  const manifest = entries.get('Markdown/系统总览.md')!.toString();
+  for (const token of [
+    '服务甲',
+    '运维记录',
+    '每周归档',
+    '我的知识库',
+    'PPTX',
+    '手册.docx',
+    '图文.md',
+  ])
+    expect(manifest).toContain(token);
+  expect(manifest).not.toContain(folder);
+  for (const name of [...names, '手册.docx', '图文.md', 'assets/现 场.png']) {
+    const originals = [...entries].filter(
+      ([key]) => key.startsWith('原文件/') && key.endsWith('/' + name),
+    );
+    expect(originals, name).toHaveLength(1);
+    expect(originals[0][1]).toEqual(fs.readFileSync(path.join(folder, name)));
+  }
+  const note = [...entries.keys()].find((k) => k.endsWith('/图文.md'))!;
+  expect(entries.has(path.posix.join(path.posix.dirname(note), 'assets', '现 场.png'))).toBe(true);
+  expect([...entries.keys()].some((k) => /(\.\.|坏文档|交接\.csv)/.test(k))).toBe(false);
+  const limited = new SystemExports(store, vault, undefined, { single: 1024, total: 64 });
+  const alerts = limited.preflight(options);
+  expect(alerts.some((a) => a.reason.includes('单文件'))).toBe(true);
+  expect(alerts.some((a) => a.reason.includes('总量'))).toBe(true);
+  fs.unlinkSync(path.join(folder, '手册.docx'));
+  await kb.refresh();
+  const issues = exporter.preflight(options);
+  expect(issues).toMatchObject([{ id: wordId, reason: expect.stringContaining('失联') }]);
+  const before = fs.readFileSync(target);
+  await expect(exporter.write(options, target)).rejects.toThrow(/跳过|失联/);
+  expect(fs.readFileSync(target)).toEqual(before);
+  await exporter.write({ ...options, skipUnavailable: issues.map((i) => i.key) }, target);
+  const revised = await files(target);
+  expect([...revised.keys()].some((k) => k.endsWith('.docx'))).toBe(false);
+  expect(revised.get('Markdown/系统总览.md')!.toString()).toContain('已跳过');
+  kb.detach(space.id);
+  expect(exporter.preflight(options).every((item) => item.reason.includes('绑定'))).toBe(true);
+});
+
+test('超出笔记读取上限的 Markdown 先提示图片无法核对，确认后才跳过，纯文本原件仍可交接', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cwb-oversize-note-'));
+  roots.push(root);
+  const store = new Store(root);
+  stores.push(store);
+  const vault = new Vault(store);
+  vaults.push(vault);
+  const kb = store.knowledge;
+  const folder = kb.spaces.root(kb.spaces.get().id);
+  const systemId = store.mutate({ type: 'system.save', name: '运行记录' }).createdId!;
+  const large = Buffer.alloc(10_000_001, 0x61);
+  large.write('![现场](./assets/现场.png)\n');
+  fs.writeFileSync(path.join(folder, '手记.markdown'), large);
+  fs.writeFileSync(path.join(folder, '数据.txt'), large);
+  await kb.refresh();
+  const docs = store.snapshot().documents;
+  const note = docs.find((item) => item.relativePath === '手记.markdown')!;
+  store.mutate({
+    type: 'service.save',
+    systemId,
+    name: '服务',
+    documentIds: docs.map((item) => item.id),
+  });
+  const options: SystemExportOptions = {
+    systemId,
+    formats: ['markdown'],
+    secretKinds: [],
+    includeDocuments: true,
+    includeTasks: false,
+  };
+  const exporter = new SystemExports(store, vault);
+  const issues = exporter.preflight(options);
+  expect(issues).toMatchObject([{ id: note.id, reason: expect.stringMatching(/10 MB.*图片/) }]);
+  const target = path.join(root, '交接.zip');
+  await expect(exporter.write(options, target)).rejects.toThrow(/跳过/);
+  expect(fs.existsSync(target)).toBe(false);
+  await exporter.write({ ...options, skipUnavailable: [issues[0].key] }, target);
+  const entries = await files(target);
+  expect([...entries.keys()].some((name) => name.endsWith('/手记.markdown'))).toBe(false);
+  expect([...entries].find(([name]) => name.endsWith('/数据.txt'))?.[1].equals(large)).toBe(true);
+  expect(entries.get('Markdown/系统总览.md')!.toString()).toContain('已跳过');
 });

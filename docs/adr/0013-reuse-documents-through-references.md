@@ -5,3 +5,5 @@
 2026-10-22：用户在台账字段完善访谈 Q7、Q8 确认此方案。该决策已确认，功能已接入当前代码；导出与引用保护规则见[需求规格](../../.scratch/ledger-field-completeness/spec.md)。
 
 实现及验证范围见[实施记录](../../.scratch/ledger-field-completeness/implementation.md)。
+
+2026-12-24 起，[ADR 0021](0021-local-folder-multi-format-knowledge-base.md) 将引用范围扩大到本机知识空间中的原生笔记与文件资料。原有文档标识沿用。外部移动能唯一匹配时保留引用，失联时保留记录供重新定位。移入系统废纸篓或清理失联记录前仍须解除引用。

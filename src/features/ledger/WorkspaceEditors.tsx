@@ -376,7 +376,9 @@ export function OperationFields({
             稍后补充
           </Select.Option>
           {snapshot.documents
-            .filter((d) => d.systemId === value.systemId && d.deletedAt === null)
+            .filter(
+              (d) => (d.systemId === null || d.systemId === value.systemId) && d.deletedAt === null,
+            )
             .map((d) => (
               <Select.Option data-value={String(d.id)} key={d.id} value={d.id}>
                 {d.title || '未命名文档'}

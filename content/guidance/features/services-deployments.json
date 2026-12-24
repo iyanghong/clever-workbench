@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "kind": "feature",
   "id": "services-deployments",
-  "revision": 2,
+  "revision": 3,
   "title": "维护服务与部署节点",
   "platforms": ["darwin", "win32"],
   "placements": ["ledger-deployments"],
@@ -62,7 +62,7 @@
       "id": "delete-service",
       "title": "删除服务前处理引用",
       "action": "确需删除服务时点击“删除服务”；若仍有部署节点或运维记录，先处理这些引用再确认。",
-      "expectedResult": "有引用时删除被拒绝；删除台账服务不会进入任务或文档回收站。"
+      "expectedResult": "有引用时删除被拒绝；删除台账服务不会进入任务回收站。"
     }
   ],
   "completion": "服务、部署环境、节点类型、服务器和地址来源都与实际部署拓扑相符，操作文档引用可从对应详情打开。",

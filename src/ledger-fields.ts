@@ -66,6 +66,9 @@ export function systemDocuments(snapshot: Snapshot, systemId: string) {
   const serviceIds = new Set(services.map((s) => s.id));
   const references = new Set([
     ...services.flatMap((s) => s.documentIds ?? []),
+    ...snapshot.operations
+      .filter((o) => o.systemId === systemId && o.documentId)
+      .map((o) => o.documentId!),
     ...snapshot.deploymentNodes
       .filter((n) => serviceIds.has(n.serviceId))
       .flatMap((n) => n.documentIds ?? []),

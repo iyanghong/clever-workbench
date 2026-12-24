@@ -1,3 +1,5 @@
+import { knowledgeCounts, validateKnowledge } from './knowledge/validation';
+import { migrateKnowledge } from './knowledge/schema';
 import { migrateLedgerDetails, validateDocumentRefs } from './ledger-details';
 import { WorkspaceLedger } from './ledger-workspace';
 import { migrateTools } from './marketplace/migration';
@@ -46,6 +48,7 @@ type Manifest = {
   tasks: number;
   projects: number;
   documents: number;
+  knowledge?: ReturnType<typeof knowledgeCounts>;
   systems: number;
   accessEntries?: number;
   resources: number;
@@ -160,6 +163,7 @@ export class Backups {
         tasks: number,
         projects: number,
         documents: number,
+        knowledge: ReturnType<typeof knowledgeCounts>,
         systems: number,
         accessEntries: number,
         resources: number,
@@ -177,7 +181,12 @@ export class Backups {
         );
         set.run('vaultConfig', JSON.stringify(protection));
         set.run('backupConfig', JSON.stringify(protection));
-        snapshot.prepare("DELETE FROM preferences WHERE key='systemProtection'").run();
+        // Compact the copy so deleted legacy bodies and obsolete device settings cannot remain in free pages.
+        snapshot.exec(
+          "DELETE FROM preferences WHERE key IN ('systemProtection','backupDir','lastBackupError'); VACUUM",
+        );
+        validateKnowledge(snapshot);
+        knowledge = knowledgeCounts(snapshot);
         systems = Number(snapshot.prepare('SELECT count(*) n FROM systems').get()!.n);
         accessEntries = Number(snapshot.prepare('SELECT count(*) n FROM access_entries').get()!.n);
         resources = Number(snapshot.prepare('SELECT count(*) n FROM resources').get()!.n);
@@ -186,7 +195,7 @@ export class Backups {
         installed = toolRows(snapshot);
         const contents = snapshot
           .prepare(
-            'SELECT content,markdown FROM tasks UNION ALL SELECT content,markdown FROM documents',
+            'SELECT content,markdown FROM tasks UNION ALL SELECT content,markdown FROM documents WHERE spaceId IS NULL',
           )
           .all()
           .flatMap((r) => [JSON.parse(r.content as string), r.markdown]);
@@ -227,6 +236,7 @@ export class Backups {
         tasks,
         projects,
         documents,
+        knowledge,
         systems,
         accessEntries,
         resources,
@@ -609,8 +619,13 @@ async function validateDatabase(
       migrateLedgerDetails(db);
       migrateTools(db);
       migrateAgent(db);
+      migrateKnowledge(db);
       db.exec(`PRAGMA user_version=${schemaVersion}`);
     }
+    // Older archives predate local folders. Require the counts only for a
+    // database that already had this schema before any in-place upgrade.
+    if (version >= 17 && manifest.knowledge === undefined) throw Error('备份缺少知识库清单。');
+    validateKnowledge(db, manifest.knowledge);
     validateAgentTables(db);
     validateLedger(db);
     const taskTags = new TaskTags(db);
@@ -713,7 +728,9 @@ async function validateDatabase(
       ledger.resolveContext(document, true);
       if (document.projectId !== null && !projectMap.has(document.projectId))
         throw new Error('文档项目丢失。');
-      const content = JSON.parse(row.content as string);
+      const content = row.spaceId
+        ? { type: 'doc', content: [] }
+        : JSON.parse(row.content as string);
       validateDraftFields({ ...document, content });
       for (const name of assetReferences([content, document.markdown]))
         if (!manifest.files[`assets/${name}`]) throw new Error('文档图片缺失。');

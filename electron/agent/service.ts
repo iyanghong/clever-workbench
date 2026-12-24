@@ -1,14 +1,17 @@
+import type { JSONContent } from '@tiptap/core';
 import {
   isRemoteEndpointUrl,
   type AgentAPI,
   type AgentEmbeddingDraft,
   type AgentEvent,
   type AgentPageContext,
+  type AgentRerankerDraft,
   type AgentSession,
   type AgentSessionSummary,
   type AgentSettings,
   type AgentSettingsPatch,
   type AgentState,
+  type KnowledgeAuditReport,
   type KnowledgeIndexStatus,
   type ModelProvider,
   type ModelProviderDraft,
@@ -20,22 +23,36 @@ import type { Vault } from '../vault';
 import type { ActionBroker, ActionRegistry } from '../marketplace/actions';
 import { hostCaller } from '../marketplace/actions';
 import type { ActionUI } from '../marketplace/action-ui';
-import type { HostActions } from '../marketplace/host-actions';
+import type { AgentExecutionScope, HostActions } from '../marketplace/host-actions';
 import { builtinActions } from '../tools/actions.generated';
 import { AgentLocalDb } from './local-db';
+import { runLocalKnowledgeAudit } from './audit';
 import { AgentOrchestrator, type OrchestratorOptions } from './orchestrator';
 import { AgentPolicyStore } from './policy';
-import { ModelProviderStore } from './providers';
+import { ModelProviderStore, rerankProviderDocuments } from './providers';
 import { defaultRagWorkerPath, KnowledgeIndex } from './rag';
 
+import {
+  spaceContext,
+  directoryAllowed,
+  matchesDirectory,
+  writableTargets,
+  type NoteTarget,
+} from '../../src/knowledge-types';
+import { validRelative } from '../knowledge/files';
+import { EnhancedParser } from '../knowledge/enhanced';
 export type AgentServiceDependencies = {
+  raster?: (url: string, page: number, signal: AbortSignal) => Promise<Uint8Array>;
+  onProgress?: (progress: import('../../src/knowledge-types').ParseProgress) => void;
   store: Store;
   vault: Vault;
   registry: ActionRegistry;
   broker: ActionBroker;
   ui: ActionUI;
   hostActions: HostActions;
+  flushRenderer?: () => Promise<void>;
   getGuidance: () => Promise<GuidanceCatalog | null>;
+  parseMarkdown?: (markdown: string) => Promise<JSONContent>;
   sendFetch?: typeof fetch;
   onEvent?: (event: AgentEvent) => void;
   guardConfigWrite?: () => void;
@@ -58,9 +75,18 @@ function validatePageContext(raw: unknown): AgentPageContext | null {
   if (raw === null || raw === undefined) return null;
   if (typeof raw !== 'object' || Array.isArray(raw)) throw new Error('页面上下文参数无效。');
   const obj = raw as Record<string, unknown>;
-  if (!['system', 'document', 'task'].includes(String(obj.kind)))
+  if (!['system', 'document', 'task', 'space', 'directory'].includes(String(obj.kind)))
     throw new Error('页面上下文类型无效。');
-  const id = requireId(obj.id, '页面对象标识');
+  const id =
+    obj.kind === 'directory' && typeof obj.id === 'string' && obj.id.length <= 4200
+      ? obj.id
+      : requireId(obj.id, '页面对象标识');
+  if (obj.kind === 'space' || obj.kind === 'directory') {
+    const value = spaceContext(id);
+    if (!value.spaceId || (obj.kind === 'space' && value.directory))
+      throw Error('知识空间标识无效。');
+    if (obj.kind === 'directory') validRelative(value.directory);
+  }
   if (typeof obj.title !== 'string' || obj.title.length > 500)
     throw new Error('页面对象标题无效。');
   return {
@@ -70,11 +96,28 @@ function validatePageContext(raw: unknown): AgentPageContext | null {
   };
 }
 
+function validateMountedContexts(raw: unknown): AgentPageContext[] {
+  if (raw === null || raw === undefined) return [];
+  if (!Array.isArray(raw) || raw.length > 20) throw new Error('挂载上下文最多支持选择 20 个对象。');
+  const seen = new Set<string>();
+  const out: AgentPageContext[] = [];
+  for (const item of raw) {
+    const valid = validatePageContext(item);
+    if (!valid) continue;
+    const key = `${valid.kind}:${valid.id}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(valid);
+  }
+  return out;
+}
+
 export class AgentService implements Omit<AgentAPI, 'onEvent'> {
   readonly providers: ModelProviderStore;
   readonly policy: AgentPolicyStore;
   readonly localDb: AgentLocalDb;
   readonly index: KnowledgeIndex;
+  readonly parser: EnhancedParser;
   readonly orchestrator: AgentOrchestrator;
   private readonly sendFetch: typeof fetch;
   private readonly emit: (event: AgentEvent) => void;
@@ -88,6 +131,16 @@ export class AgentService implements Omit<AgentAPI, 'onEvent'> {
     this.guardConfigWrite = deps.guardConfigWrite ?? (() => {});
     this.providers = new ModelProviderStore(deps.store, deps.vault, this.sendFetch);
     this.policy = new AgentPolicyStore(deps.store, deps.vault, this.providers);
+    this.parser = new EnhancedParser(deps.store, this.policy, {
+      send: this.sendFetch,
+      raster:
+        deps.raster ??
+        (async () => {
+          throw Error('未连接页面渲染器。');
+        }),
+      notify: (p) => deps.onProgress?.(p),
+      writable: this.guardConfigWrite,
+    });
     this.localDb = new AgentLocalDb(deps.store.directory);
     this.index = new KnowledgeIndex(
       deps.store,
@@ -105,7 +158,12 @@ export class AgentService implements Omit<AgentAPI, 'onEvent'> {
       this.sendFetch,
       this.emit,
       () => deps.store.generation,
-      { agentId: CHAT_AGENT_ID, ...deps.orchestratorOptions },
+      {
+        agentId: CHAT_AGENT_ID,
+        ...deps.orchestratorOptions,
+        buildScope: (mounted, locked) => this.buildExecutionScope(mounted, locked),
+        checkContextExcluded: (ctx) => this.isContextExcluded(ctx),
+      },
     );
 
     this.unsubscribeUiChanges = deps.ui.onChanged(() => this.onWorkspaceMutated());
@@ -160,6 +218,10 @@ export class AgentService implements Omit<AgentAPI, 'onEvent'> {
             markdown: details.markdown,
             system: details.system,
             inputPreview: details.markdown || details.subject,
+            diffLines: details.diffLines,
+            noteExtension: details.noteExtension,
+            noteTarget: details.noteTarget,
+            selectNoteTarget: details.selectNoteTarget,
           },
           ctx,
         );
@@ -170,6 +232,8 @@ export class AgentService implements Omit<AgentAPI, 'onEvent'> {
     });
 
     deps.hostActions.setExtensions({
+      noteTargets: () =>
+        writableTargets(deps.store.knowledge.spaces.list(), this.policy.get().authorizedSpaces),
       isExcluded: (kind, id, systemId) =>
         kind === 'system'
           ? this.policy.isSystemExcluded(id)
@@ -180,8 +244,65 @@ export class AgentService implements Omit<AgentAPI, 'onEvent'> {
         if (category === 'task') return caps.tasksRead;
         return caps.ledgerDetailRead;
       },
+      getActiveScope: () => this.orchestrator.activeScope,
       getGuidance: deps.getGuidance,
-      knowledgeSearch: (query, opts) => this.index.search(query, opts),
+      upsertPreference: (input) => {
+        const { item } = this.policy.upsertConvention(input);
+        this.emit({ kind: 'state-changed' });
+        return { id: item.id, category: item.category, content: item.content };
+      },
+      validatePreferenceUpsert: (input) => {
+        const cur = this.policy.get().preferences.conventions;
+        const valid = ['术语别名', '排查习惯', '输出格式', '通用约定'];
+        if (!valid.includes(input.category)) throw new Error('常用约定分类无效。');
+        const trimmed = input.content.trim();
+        if (!trimmed || trimmed.length > 200) throw new Error('常用约定内容应为 1 至 200 字。');
+        const exists = input.id
+          ? cur.some((c) => c.id === input.id)
+          : cur.some((c) => c.category === input.category && c.content === trimmed);
+        if (!exists && cur.length >= 30) {
+          throw new Error('常用约定条目已达上限（最多 30 条），请先清理旧条目。');
+        }
+      },
+      flushRenderer: deps.flushRenderer,
+      onDocumentPatched: (undo) => {
+        this.orchestrator.attachDocumentUndo(undo);
+      },
+      knowledgeSearch: (query, opts) =>
+        this.index.search(query, {
+          ...opts,
+          rerank: async (q, candidates, limit, signal) => {
+            let rerankCfg: ReturnType<AgentPolicyStore['resolveReranker']> = null;
+            try {
+              rerankCfg = this.policy.resolveReranker();
+            } catch {
+              return null;
+            }
+            if (!rerankCfg) return null;
+            const docs = candidates.map((c) =>
+              `${c.chunk.title}${c.chunk.section ? ` / ${c.chunk.section}` : ''}\n${c.chunk.content}`.slice(
+                0,
+                2000,
+              ),
+            );
+            const ranked = await rerankProviderDocuments(
+              {
+                baseUrl: rerankCfg.baseUrl,
+                apiKey: rerankCfg.apiKey,
+                model: rerankCfg.model,
+                query: q,
+                documents: docs,
+                topN: limit,
+                signal: signal ?? AbortSignal.timeout(25_000),
+              },
+              this.sendFetch,
+            );
+            return ranked.map((r) => ({
+              ...candidates[r.index],
+              score: r.score,
+            }));
+          },
+        }),
     });
   }
 
@@ -195,9 +316,12 @@ export class AgentService implements Omit<AgentAPI, 'onEvent'> {
     register('agent-excluded-set', (kind, id, excluded) => this.setExcluded(kind, id, excluded));
     register('agent-embedding-save', (draft) => this.saveEmbedding(draft));
     register('agent-embedding-test', (draft) => this.testEmbedding(draft));
+    register('agent-reranker-save', (draft) => this.saveReranker(draft));
+    register('agent-reranker-test', (draft) => this.testReranker(draft));
     register('agent-index-pause', (paused) => this.pauseIndex(paused));
-    register('agent-index-rebuild', () => this.rebuildIndex());
+    register('agent-index-rebuild', (_e, options) => this.rebuildIndex(options));
     register('agent-index-clear', () => this.clearIndex());
+    register('agent-audit-local', () => this.runLocalAudit());
     register('agent-sessions-list', (query) => this.listSessions(query));
     register('agent-session-get', (id) => this.getSession(id));
     register('agent-session-create', (input) => this.createSession(input));
@@ -210,8 +334,11 @@ export class AgentService implements Omit<AgentAPI, 'onEvent'> {
     register('agent-message-send', (input) => this.sendMessage(input));
     register('agent-turn-continue', (sessionId) => this.continueTurn(sessionId));
     register('agent-turn-stop', (sessionId) => this.stopTurn(sessionId));
-    register('agent-approval-respond', (token, approved) =>
-      this.respondApproval(token, approved),
+    register('agent-approval-respond', (token, approved, target) =>
+      this.respondApproval(token, approved, target),
+    );
+    register('agent-doc-patch-undo', (sessionId, token) =>
+      this.undoDocumentPatch(sessionId, token),
     );
     register('agent-ui-card-activate', (sessionId, cardId) =>
       this.activateUiCard(sessionId, cardId),
@@ -222,7 +349,8 @@ export class AgentService implements Omit<AgentAPI, 'onEvent'> {
     return this.orchestrator.runningSessionId !== null;
   }
 
-  onWorkspaceMutated() {
+  onWorkspaceMutated(documentsChanged = true) {
+    if (documentsChanged) this.index.removeExcludedImmediately(true);
     this.index.scheduleIncremental();
   }
 
@@ -242,6 +370,7 @@ export class AgentService implements Omit<AgentAPI, 'onEvent'> {
   }
 
   abortAll(reason = '操作已中止。') {
+    this.parser.abortAll();
     this.orchestrator.stop(undefined, reason);
     this.index.abort();
     for (const controller of this.activeTestControllers) controller.abort(new Error(reason));
@@ -263,6 +392,7 @@ export class AgentService implements Omit<AgentAPI, 'onEvent'> {
   }
 
   async state(): Promise<AgentState> {
+    await this.index.ensureSchemaUpgraded().catch(() => {});
     return {
       providers: this.providers.list(),
       settings: this.policy.get(),
@@ -313,6 +443,13 @@ export class AgentService implements Omit<AgentAPI, 'onEvent'> {
   async updateSettings(patch: AgentSettingsPatch): Promise<AgentSettings> {
     this.guardConfigWrite();
     const updated = this.policy.update(patch);
+    if (
+      patch.authorizedSpaces ||
+      patch.excludedDocumentIds ||
+      patch.excludedSystemIds ||
+      patch.capabilities
+    )
+      this.index.removeExcludedImmediately();
     this.index.scheduleIncremental();
     this.emit({ kind: 'state-changed' });
     return updated;
@@ -331,10 +468,17 @@ export class AgentService implements Omit<AgentAPI, 'onEvent'> {
     return updated;
   }
 
+  saveParser(draft: import('../../src/knowledge-types').EnhancedParserDraft) {
+    this.guardConfigWrite();
+    const result = this.policy.saveParser(draft);
+    this.parser.abortAll();
+    this.emit({ kind: 'state-changed' });
+    return result;
+  }
   async saveEmbedding(draft: AgentEmbeddingDraft): Promise<AgentSettings> {
     this.guardConfigWrite();
     const updated = this.policy.saveEmbedding(draft);
-    if (updated.embedding.enabled) this.index.scheduleIncremental();
+    if (updated.embedding.enabled) this.index.scheduleIncremental({ allowCloudReembed: true });
     else this.index.abort();
     this.emit({ kind: 'state-changed' });
     this.emit({ kind: 'index-changed', status: this.index.status() });
@@ -347,20 +491,72 @@ export class AgentService implements Omit<AgentAPI, 'onEvent'> {
     return this.index.testEmbedding(draft);
   }
 
+  async saveReranker(draft: AgentRerankerDraft): Promise<AgentSettings> {
+    this.guardConfigWrite();
+    const updated = this.policy.saveReranker(draft);
+    // Changing reranker NEVER clears or rebuilds vector index!
+    this.emit({ kind: 'state-changed' });
+    return updated;
+  }
+
+  async testReranker(
+    draft: AgentRerankerDraft,
+  ): Promise<{ latencyMs: number; topIndex: number; score: number }> {
+    const cfg = this.policy.resolveReranker(draft);
+    if (!cfg) throw new Error('请填写有效的重排服务与模型名称。');
+    const controller = new AbortController();
+    this.activeTestControllers.add(controller);
+    const started = Date.now();
+    try {
+      const ranked = await rerankProviderDocuments(
+        {
+          baseUrl: cfg.baseUrl,
+          apiKey: cfg.apiKey,
+          model: cfg.model,
+          query: 'MySQL 主从延迟排查步骤',
+          documents: ['今日天气晴朗', '检查 MySQL Seconds_Behind_Master 与慢查询日志'],
+          topN: 2,
+          signal: AbortSignal.any([controller.signal, AbortSignal.timeout(30_000)]),
+        },
+        this.sendFetch,
+      );
+      return {
+        latencyMs: Date.now() - started,
+        topIndex: ranked[0].index,
+        score: ranked[0].score,
+      };
+    } finally {
+      this.activeTestControllers.delete(controller);
+    }
+  }
+
   async pauseIndex(paused: boolean): Promise<KnowledgeIndexStatus> {
     this.guardConfigWrite();
     if (typeof paused !== 'boolean') throw new Error('索引暂停参数无效。');
     return this.index.pause(paused);
   }
 
-  async rebuildIndex(): Promise<KnowledgeIndexStatus> {
+  async rebuildIndex(options?: { resume?: boolean }): Promise<KnowledgeIndexStatus> {
     this.guardConfigWrite();
+    if (options !== undefined) {
+      if (!options || typeof options !== 'object' || Array.isArray(options))
+        throw new Error('索引重建参数无效。');
+      if (options.resume !== undefined && typeof options.resume !== 'boolean')
+        throw new Error('索引续算参数无效。');
+    }
+    if (options?.resume) {
+      return this.index.sync({ forceRebuild: false, allowCloudReembed: true, resume: true });
+    }
     return this.index.sync({ forceRebuild: true });
   }
 
   async clearIndex(): Promise<KnowledgeIndexStatus> {
     this.guardConfigWrite();
     return this.index.clear();
+  }
+
+  async runLocalAudit(): Promise<KnowledgeAuditReport> {
+    return runLocalKnowledgeAudit(this.deps.store, this.policy);
   }
 
   async listSessions(query?: string): Promise<AgentSessionSummary[]> {
@@ -467,10 +663,108 @@ export class AgentService implements Omit<AgentAPI, 'onEvent'> {
     return { provider, apiKey, model };
   }
 
+  private isContextExcluded(ctx: AgentPageContext): boolean {
+    if (ctx.kind === 'space' || ctx.kind === 'directory') {
+      const config = this.policy.get(),
+        { spaceId, directory } = spaceContext(ctx.id);
+      const space = this.deps.store.knowledge.spaces.list().find((s) => s.id === spaceId);
+      if (!config.capabilities.documentsRead || !space?.ready) return true;
+      if (ctx.kind === 'space') return !Object.hasOwn(config.authorizedSpaces, spaceId);
+      return (
+        !space.directories.includes(directory) ||
+        !directoryAllowed(config.authorizedSpaces, spaceId, directory)
+      );
+    }
+    if (ctx.kind === 'system') return this.policy.isSystemExcluded(ctx.id);
+    if (ctx.kind === 'document') {
+      try {
+        const doc = this.deps.store.document(ctx.id);
+        if (doc.deletedAt !== null) return true;
+        return this.policy.isDocumentExcluded(doc.id, doc.systemId);
+      } catch {
+        return this.policy.isDocumentExcluded(ctx.id);
+      }
+    }
+    try {
+      const task = this.deps.store.task(ctx.id);
+      if (task.deletedAt !== null) return true;
+      return Boolean(task.systemId && this.policy.isSystemExcluded(task.systemId));
+    } catch {
+      return false;
+    }
+  }
+
+  private buildExecutionScope(
+    mounted: AgentPageContext[],
+    locked: boolean,
+  ): AgentExecutionScope | null {
+    if (!mounted.length && !locked) return null;
+    const systemIds = new Set<string>();
+    const documentIds = new Set<string>();
+    const taskIds = new Set<string>();
+    const allowedSystemRefDocIds = new Set<string>();
+    const folders: Array<{ spaceId: string; directory: string }> = [];
+
+    for (const item of mounted) {
+      if (this.isContextExcluded(item)) continue;
+      if (item.kind === 'space' || item.kind === 'directory') folders.push(spaceContext(item.id));
+      else if (item.kind === 'system') systemIds.add(item.id);
+      else if (item.kind === 'document') documentIds.add(item.id);
+      else if (item.kind === 'task') taskIds.add(item.id);
+    }
+
+    if (systemIds.size) {
+      const snap = this.deps.store.snapshot();
+      const svcToSys = new Map(snap.services.map((s) => [s.id, s.systemId]));
+      for (const svc of snap.services) {
+        if (!systemIds.has(svc.systemId)) continue;
+        for (const docId of svc.documentIds ?? []) {
+          if (!this.policy.isDocumentExcluded(docId)) allowedSystemRefDocIds.add(docId);
+        }
+      }
+      for (const node of snap.deploymentNodes) {
+        const sysId = svcToSys.get(node.serviceId);
+        if (!sysId || !systemIds.has(sysId)) continue;
+        for (const docId of node.documentIds ?? []) {
+          if (!this.policy.isDocumentExcluded(docId)) allowedSystemRefDocIds.add(docId);
+        }
+      }
+      for (const op of snap.operations) {
+        if (!systemIds.has(op.systemId) || !op.documentId) continue;
+        if (!this.policy.isDocumentExcluded(op.documentId))
+          allowedSystemRefDocIds.add(op.documentId);
+      }
+    }
+
+    const includesFile = (id: string) => {
+      if (!folders.length) return false;
+      try {
+        const { doc } = this.deps.store.knowledge.file(id);
+        return folders.some(
+          (entry) =>
+            entry.spaceId === doc.spaceId && matchesDirectory(doc.relativePath, entry.directory),
+        );
+      } catch {
+        return false;
+      }
+    };
+    return {
+      locked,
+      systemIds,
+      documentIds,
+      taskIds,
+      allowedSystemRefDocIds,
+      includesFile,
+      folders,
+    };
+  }
+
   async sendMessage(input: {
     sessionId: string;
     content: string;
     pageContext?: AgentPageContext | null;
+    mountedContexts?: AgentPageContext[];
+    scopeLocked?: boolean;
   }): Promise<AgentSession> {
     this.guardConfigWrite();
     if (!input || typeof input !== 'object' || Array.isArray(input))
@@ -479,12 +773,16 @@ export class AgentService implements Omit<AgentAPI, 'onEvent'> {
     if (typeof input.content !== 'string' || !input.content.trim() || input.content.length > 200_000)
       throw new Error('请输入 1 至 200000 字的消息内容。');
     const pageContext = validatePageContext(input.pageContext);
+    const mountedContexts = validateMountedContexts(input.mountedContexts);
+    const scopeLocked = Boolean(input.scopeLocked && mountedContexts.length > 0);
     const session = this.localDb.getSession(sessionId);
     const { provider, apiKey, model } = this.resolveSessionProvider(session);
     return this.orchestrator.runTurn({
       sessionId: session.id,
       userContent: input.content,
       pageContext,
+      mountedContexts,
+      scopeLocked,
       provider,
       apiKey,
       model,
@@ -510,9 +808,102 @@ export class AgentService implements Omit<AgentAPI, 'onEvent'> {
     this.orchestrator.stop(requireId(sessionId, '对话会话标识'));
   }
 
-  async respondApproval(token: string, approved: boolean): Promise<void> {
+  async respondApproval(token: string, approved: boolean, target?: NoteTarget): Promise<void> {
     if (typeof approved !== 'boolean') throw new Error('审批结果无效。');
-    this.orchestrator.respondApproval(requireId(token, '审批令牌'), approved);
+    this.orchestrator.respondApproval(requireId(token, '审批令牌'), approved, target);
+  }
+
+  async undoDocumentPatch(sessionId: string, token: string): Promise<AgentSession> {
+    this.guardConfigWrite();
+    const generation = this.deps.store.generation;
+    const cleanSessionId = requireId(sessionId, '对话会话标识');
+    const cleanToken = requireId(token, '审批令牌');
+    const session = this.localDb.getSession(cleanSessionId);
+    let targetMsg: AgentSession['messages'][number] | undefined;
+    let targetCard: NonNullable<AgentSession['messages'][number]['approvals']>[number] | undefined;
+    for (const msg of session.messages) {
+      const found = msg.approvals?.find((c) => c.token === cleanToken);
+      if (found) {
+        targetMsg = msg;
+        targetCard = found;
+        break;
+      }
+    }
+    if (!targetMsg || !targetCard?.undo) throw new Error('该修订记录不支持撤销或已失效。');
+    if (targetCard.undo.status === 'undone') throw new Error('此次修订已经撤销。');
+
+    // Flush any pending unsaved editor buffer before verifying optimistic lock!
+    await this.deps.flushRenderer?.();
+    this.guardConfigWrite();
+    if (this.deps.store.generation !== generation) throw new Error('资料代次已切换，撤销已取消。');
+
+    const undo = targetCard.undo;
+    const currentDoc = this.deps.store.document(undo.documentId);
+    if (currentDoc.deletedAt !== null) throw new Error('文档已移入回收站，无法撤销此次修订。');
+    const version = undo.appliedVersion;
+    const isCurrent = (doc: typeof currentDoc) =>
+      !!version &&
+      doc.mediaKind === 'note' &&
+      !doc.fileError &&
+      doc.spaceId === version.spaceId &&
+      doc.relativePath === version.relativePath &&
+      doc.contentHash === version.contentHash &&
+      doc.fileMtime === version.fileMtime &&
+      doc.updatedAt === undo.appliedUpdatedAt;
+    this.deps.store.knowledge.file(currentDoc.id, true);
+    if (!isCurrent(currentDoc))
+      throw Error('文档在此次修订后已被再次修改或版本不可用，已禁止自动撤销。');
+    if (this.policy.isDocumentExcluded(currentDoc.id, currentDoc.systemId)) {
+      throw new Error('该文档已被标记为禁止 Agent 访问，无法自动撤销。');
+    }
+
+    const restoredContent = this.deps.parseMarkdown
+      ? await this.deps.parseMarkdown(undo.previousMarkdown)
+      : await this.deps.hostActions.parseMarkdown(undo.previousMarkdown);
+
+    // Re-check generation, write guard, exclusion, and optimistic lock after async parse
+    this.guardConfigWrite();
+    if (this.deps.store.generation !== generation) throw new Error('资料代次已切换，撤销已取消。');
+    const latestDoc = this.deps.store.document(undo.documentId);
+    if (
+      latestDoc.deletedAt !== null ||
+      this.policy.isDocumentExcluded(latestDoc.id, latestDoc.systemId) ||
+      !isCurrent(latestDoc)
+    ) {
+      throw new Error('文档发生了并发修改，自动撤销已取消。');
+    }
+
+    this.deps.store.mutate({
+      type: 'document.edit',
+      id: latestDoc.id,
+      title: latestDoc.title,
+      markdown: undo.previousMarkdown,
+      fileMtime: version!.fileMtime,
+      contentHash: version!.contentHash,
+      content: restoredContent,
+      projectId: latestDoc.projectId,
+      systemId: latestDoc.systemId,
+      environmentId: latestDoc.environmentId,
+      resourceId: latestDoc.resourceId,
+    });
+
+    const updatedCard = {
+      ...targetCard,
+      undo: { ...undo, status: 'undone' as const },
+    };
+    const updatedMsg = {
+      ...targetMsg,
+      approvals: (targetMsg.approvals ?? []).map((c) => (c.token === cleanToken ? updatedCard : c)),
+    };
+    this.localDb.updateMessage(updatedMsg);
+    this.deps.ui.changed('documents', latestDoc.id);
+    this.emit({
+      kind: 'approval-updated',
+      sessionId: cleanSessionId,
+      messageId: updatedMsg.id,
+      card: updatedCard,
+    });
+    return this.localDb.getSession(cleanSessionId);
   }
 
   async activateUiCard(sessionId: string, cardId: string): Promise<{ opened: boolean }> {

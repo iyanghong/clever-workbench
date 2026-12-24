@@ -71,7 +71,6 @@ export function TaskWorkspace({
   registerFlush,
   onNavigate,
   onOpenContext,
-  onOpenDocuments,
   setContext,
 }: {
   initialView?: TaskView;
@@ -81,7 +80,6 @@ export function TaskWorkspace({
   onNavigate: (view: TaskView, systemScope?: string) => Promise<void>;
   setContext: (context: CreationContext) => void;
   onOpenContext: (id: string) => Promise<void>;
-  onOpenDocuments: (systemScope?: string, trash?: boolean) => Promise<void>;
 }) {
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null),
     [view, setView] = useState<TaskView>(initialView),
@@ -516,17 +514,6 @@ export function TaskWorkspace({
                 ))}
               </Select>
             </div>
-          )}
-          {view === 'trash' && (
-            <Button
-              htmlType="submit"
-              type="text"
-              className="text-button"
-              aria-label="文档回收站"
-              onClick={() => void onOpenDocuments(undefined, true)}
-            >
-              文档回收站
-            </Button>
           )}
           {view === 'tasks' && (
             <label className="search-field">

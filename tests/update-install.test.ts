@@ -148,10 +148,14 @@ describe('update installation operation', () => {
         quit: () => {},
       });
       await installation.install();
+      const { root, doc } = store.knowledge.file(id);
       store.mutate({ ...store.document(id), type: 'document.edit', title: 'later test change' });
       const inspected = await backups.inspect(backupPath, password);
       await backups.restore(inspected.token);
       expect(store.document(id).title).toBe('last saved update edit');
+      expect(store.document(id).fileError).toContain('绑定');
+      store.knowledge.rebind(doc.spaceId, root);
+      await store.knowledge.refresh();
       expect(store.document(id).markdown).toBe('saved before replacement');
     } finally {
       vault.lock();

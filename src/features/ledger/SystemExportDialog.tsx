@@ -3,7 +3,12 @@ import dayjs from 'dayjs';
 import { systemDocuments } from '../../ledger-fields';
 import { useState } from 'react';
 import type { Snapshot } from '../../types';
-import { exportFormatLabels, type ExportFormat, type SystemExportResult } from '../../export-types';
+import {
+  exportFormatLabels,
+  type ExportFormat,
+  type SystemExportResult,
+  type SystemExportIssue,
+} from '../../export-types';
 import { secretLabels, type SecretKind } from '../../vault-types';
 import { Dialog } from '../../shared/Dialog';
 import { useVault } from '../vault/VaultProvider';
@@ -25,6 +30,7 @@ export function SystemExportDialog({
   const [taskEndDate, setTaskEndDate] = useState('');
   const [busy, setBusy] = useState(false),
     [error, setError] = useState('');
+  const [issues, setIssues] = useState<SystemExportIssue[]>([]);
   const [result, setResult] = useState<SystemExportResult | null>(null);
   const vault = useVault();
   const accounts = snapshot.accounts.filter((account) => account.systemId === systemId);
@@ -41,35 +47,74 @@ export function SystemExportDialog({
     includeTasks && taskStartDate && taskEndDate && taskStartDate > taskEndDate
       ? '开始日期不能晚于结束日期。'
       : '';
-  async function submit() {
+  async function submit(skip = false) {
     if (busy || dateError) return;
     setBusy(true);
     setError('');
     setResult(null);
     try {
+      const options = {
+        systemId,
+        formats: selectedFormats,
+        secretKinds,
+        includeDocuments,
+        includeTasks,
+        taskStartDate: includeTasks ? taskStartDate : '',
+        taskEndDate: includeTasks ? taskEndDate : '',
+      };
+      const found = includeDocuments ? await window.desktop.checkSystemExport(options) : [];
+      if (
+        found.length &&
+        (!skip ||
+          found.length !== issues.length ||
+          !found.every((i) => issues.some((previous) => previous.key === i.key)))
+      ) {
+        setIssues(found);
+        return;
+      }
       if (secretKinds.some((kind) => count(kind) > 0) && !(await vault.ensureUnlocked())) return;
-      setResult(
-        await window.desktop.exportSystem({
-          systemId,
-          formats: selectedFormats,
-          secretKinds,
-          includeDocuments,
-          includeTasks,
-          taskStartDate: includeTasks ? taskStartDate : '',
-          taskEndDate: includeTasks ? taskEndDate : '',
-        }),
-      );
+      const output = await window.desktop.exportSystem({
+        ...options,
+        skipUnavailable: found.map((i) => i.key),
+      });
+      setResult(output);
+      if (output) setIssues([]);
     } catch (cause) {
       setError(String(cause));
     } finally {
       setBusy(false);
     }
   }
+  if (issues.length)
+    return (
+      <Dialog title="检查交接文件" error={error} onClose={() => setIssues([])} closeDisabled={busy}>
+        <p>
+          以下 {issues.length}{' '}
+          份资料无法加入交接包。跳过后，总览会保留文件名和原因，原文件及引用不受影响。
+        </p>
+        <ul className="export-file-issues">
+          {issues.map((item) => (
+            <li key={item.key}>
+              <strong>{item.title}</strong> · {item.relativePath}
+              <div>{item.reason}</div>
+            </li>
+          ))}
+        </ul>
+        <div className="modal-actions">
+          <Button disabled={busy} onClick={() => setIssues([])}>
+            返回检查
+          </Button>
+          <Button type="primary" loading={busy} onClick={() => void submit(true)}>
+            跳过并导出
+          </Button>
+        </div>
+      </Dialog>
+    );
   return (
     <Dialog title="导出系统资料" error={dateError || error} onClose={onClose} closeDisabled={busy}>
       <p>
         导出{snapshot.systems.find((system) => system.id === systemId)?.name}的完整台账。
-        任务合并到系统总览，文档独立成文件。
+        任务合并到系统总览，文档原件和相对图片独立存放。
       </p>
       <ConfigProvider componentDisabled={busy}>
         <fieldset className="export-options" disabled={busy} onChange={() => setResult(null)}>
@@ -153,7 +198,7 @@ export function SystemExportDialog({
       </ConfigProvider>
       <p className="field-hint">
         {hasDocuments
-          ? '文档独立成文件，保存为 ZIP 资料包；可选择多种格式。'
+          ? '保存为 ZIP 资料包，可选择多种总览格式。原文件按原格式保留，单件最多 100 MB，原件合计最多 512 MB。请核对资料内的敏感信息。'
           : '选择一种格式，直接保存一个文件，图片嵌入文件。'}
       </p>
       <ConfigProvider componentDisabled={busy}>

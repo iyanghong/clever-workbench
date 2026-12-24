@@ -423,6 +423,36 @@ test('同名同地址仅在共同适用环境内查重，手动改环境后重�
   ).toEqual([environmentId, simulation].sort());
 });
 
+test('仅手动跳过的候选退出查重，恢复时按当前环境重新匹配', () => {
+  const { store, vault, systemId, environmentId } = setup();
+  const first = { ...candidate('first', 'access', [environmentId]), name: '样例入口' };
+  const second = { ...first, id: 'second', selected: false, reviewed: false };
+  const rows = [first, second];
+  const snapshot = store.snapshot();
+  expect(reviewMatches(first, rows, [], snapshot).map((m) => m.id)).toEqual(['second']);
+  expect(reviewMatches(second, rows, [], snapshot).map((m) => m.id)).toEqual(['first']);
+  expect(() => vault.captureImport(batch(systemId, rows))).toThrow('疑似重复');
+
+  second.reviewed = true;
+  expect(reviewMatches(first, rows, [], snapshot)).toEqual([]);
+  expect(reviewMatches(second, rows, [], snapshot)).toEqual([]);
+  const saved = vault.captureImport(batch(systemId, rows)).snapshot;
+  expect(saved.accessEntries.map((r) => r.name)).toEqual(['样例入口']);
+  const targets = importTargets(saved, systemId);
+  expect(reviewMatches(first, rows, targets, saved).map((m) => m.origin)).toEqual(['ledger']);
+
+  second.selected = true;
+  second.reviewed = false;
+  expect(reviewMatches(first, rows, targets, saved).map((m) => m.origin)).toEqual([
+    'file',
+    'ledger',
+  ]);
+  second.environmentIds = [
+    store.mutate({ type: 'environment.save', systemId, name: '仿真' }).createdId!,
+  ];
+  expect(reviewMatches(first, rows, targets, saved).map((m) => m.origin)).toEqual(['ledger']);
+});
+
 test('附属账号按所属对象的全部适用环境查重，另一个环境的独立账号不参与', () => {
   const { store, vault, systemId, environmentId } = setup();
   const sim = store.mutate({ type: 'environment.save', systemId, name: '仿真' }).createdId!;

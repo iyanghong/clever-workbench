@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "kind": "feature",
   "id": "access-copy-delete",
-  "revision": 1,
+  "revision": 2,
   "title": "复制或删除访问入口",
   "platforms": ["darwin", "win32"],
   "placements": ["ledger-access"],
@@ -50,7 +50,7 @@
       "id": "delete-confirm",
       "title": "决定是否删除",
       "action": "保留时点“取消”；确需删除时点“确认删除”。",
-      "expectedResult": "入口及其地址、账号和秘密被删除，任务与文档不因此删除；不能从任务或文档回收站找回台账入口。"
+      "expectedResult": "入口及其地址、账号和秘密被删除，任务与文档不因此删除；不能从任务回收站找回台账入口。"
     }
   ],
   "completion": "副本是否含秘密已核对；删除动作只在确认影响后执行。",

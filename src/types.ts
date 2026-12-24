@@ -91,6 +91,7 @@ export type Snapshot = {
     'id' | 'name' | 'version' | 'icon' | 'iconData'
   >[];
   documents: DocumentSummary[];
+  knowledgeSpaces?: import('./knowledge-types').KnowledgeSpace[];
   resources: ResourceRecord[];
   accounts: AccountRecord[];
   environments: EnvironmentRecord[];
@@ -190,6 +191,9 @@ export interface DesktopAPI {
   installUpdate(): Promise<import('./update-types').UpdateSnapshot>;
   onUpdateState(handler: (state: import('./update-types').UpdateSnapshot) => void): () => void;
   captureLedgerBatch(input: LedgerBatch): Promise<MutationResult>;
+  checkSystemExport(
+    options: SystemExportOptions,
+  ): Promise<import('./export-types').SystemExportIssue[]>;
   exportSystem(options: SystemExportOptions): Promise<SystemExportResult | null>;
   captureLedger(input: LedgerCapture): Promise<MutationResult>;
   copyAccessWithSecrets(id: string, target: AccessCopyTarget): Promise<MutationResult>;
@@ -225,6 +229,7 @@ export interface DesktopAPI {
   rotateVault(currentPassword: string, nextPassword: string): Promise<void>;
   disableMasterPassword(password: string): Promise<void>;
   onVaultStatus(handler: (status: VaultStatus) => void): () => void;
+  knowledge: import('./knowledge-types').KnowledgeAPI;
   snapshot(): Promise<Snapshot>;
   document(id: string): Promise<DocumentRecord>;
   exportDocument(id: string, format: ExportFormat): Promise<string | null>;
@@ -234,8 +239,8 @@ export interface DesktopAPI {
   globalSearch(query: string): Promise<SearchHit[]>;
   mutate(command: Command): Promise<MutationResult>;
   saveDraft(draft: Draft | null): Promise<void>;
-  importImage(bytes: Uint8Array, name: string): Promise<Asset>;
-  chooseImages(): Promise<{ assets: Asset[]; errors: string[] }>;
+  importImage(bytes: Uint8Array, name: string, documentId?: string): Promise<Asset>;
+  chooseImages(documentId?: string): Promise<{ assets: Asset[]; errors: string[] }>;
   backup(): Promise<string | null>;
   chooseBackup(): Promise<BackupSelection | null>;
   inspectBackup(token: string, password: string): Promise<BackupInfo>;

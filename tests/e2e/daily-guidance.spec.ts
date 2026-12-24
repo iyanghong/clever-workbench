@@ -20,7 +20,7 @@ const guides: Record<string, string> = {
   设置任务计划与临期: 'tasks-planning',
   维护任务颜色标签: 'tasks-tags',
   筛选任务与批量关联系统: 'tasks-filter',
-  '创建、查找和关联文档': 'documents-and-editor',
+  用知识空间整理笔记与文件: 'documents-and-editor',
   '共用编辑器：文字与排版': 'editor-formatting',
   '共用编辑器：本地图片': 'editor-images',
   按月份与系统回顾工作: 'work-review',
@@ -34,7 +34,7 @@ async function openGuide(app: ElectronApplication, page: Page, nearby: string, t
     工作台使用指引: 'home',
     搜索与新建使用指引: 'search',
     工作任务使用指引: 'tasks',
-    文档使用指引: 'documents',
+    知识库使用指引: 'documents',
     工作回顾使用指引: 'review',
   };
   if (!feature || !feature.placements.includes(placement[nearby])) {
@@ -190,12 +190,19 @@ test('任务指引关闭保留详情，计划、标签与批量归属可按说�
     await openGuide(app, page, '工作任务使用指引', '维护任务颜色标签');
     await page.keyboard.press('Escape');
     await page.getByRole('button', { name: '管理标签', exact: true }).click();
-    await page.getByLabel('标签名称').fill('指引示例分类');
-    await page.getByRole('button', { name: '创建标签', exact: true }).click();
-    await page.getByRole('button', { name: '关闭任务标签', exact: true }).click();
+    const manager = page.getByRole('dialog', { name: '任务标签', exact: true });
+    await manager.getByLabel('标签名称', { exact: true }).fill('指引示例分类');
+    await manager.getByRole('button', { name: '创建标签', exact: true }).click();
+    await expect(
+      manager.getByRole('button', { name: '编辑标签 指引示例分类', exact: true }),
+    ).toBeVisible();
+    await manager.getByRole('button', { name: '关闭任务标签', exact: true }).click();
+    await expect(manager).toBeHidden();
     await page.locator('.task-open').filter({ hasText: '指引任务详情示例' }).click();
     await page.getByText('计划与标签', { exact: true }).click();
-    await page.getByLabel('标签 指引示例分类', { exact: true }).check();
+    const tag = page.getByLabel('标签 指引示例分类', { exact: true });
+    await expect(tag).toBeVisible();
+    await tag.check();
     await page.getByRole('button', { name: '关闭详情', exact: true }).click();
     await openGuide(app, page, '工作任务使用指引', '筛选任务与批量关联系统');
     await page.keyboard.press('Escape');
@@ -252,15 +259,15 @@ test('文档附近和设置可查看共用编辑指引，源码与本地图片�
   const app = await electron.launch({ args: ['.'], env });
   try {
     const page = await app.firstWindow();
-    await page.getByRole('menuitem', { name: '文档', exact: true }).click();
-    const guide = await openGuide(app, page, '文档使用指引', '创建、查找和关联文档');
+    await page.getByRole('menuitem', { name: '知识库', exact: true }).click();
+    const guide = await openGuide(app, page, '知识库使用指引', '用知识空间整理笔记与文件');
     await navigateOrClose(page, guide);
-    await page.getByRole('menuitem', { name: '文档', exact: true }).click();
-    await page.getByRole('button', { name: '新建文档', exact: true }).click();
+    await page.getByRole('menuitem', { name: '知识库', exact: true }).click();
+    await page.getByRole('button', { name: '新建笔记', exact: true }).click();
     await page.getByLabel('文档标题').fill('指引文档示例');
     await page.getByRole('button', { name: 'Markdown 源码', exact: true }).click();
     await page.getByLabel('Markdown 源码内容').fill('# 示例方案\n\n只含隔离示例文字。');
-    await openGuide(app, page, '文档使用指引', '共用编辑器：文字与排版');
+    await openGuide(app, page, '知识库使用指引', '共用编辑器：文字与排版');
     await page.keyboard.press('Escape');
     await expect(page.getByLabel('Markdown 源码内容')).toHaveValue(/只含隔离示例文字。/);
     const original = path.join(directory, '示例图片.png');
@@ -278,8 +285,8 @@ test('文档附近和设置可查看共用编辑指引，源码与本地图片�
       })) as typeof dialog.showOpenDialog;
     }, original);
     await page.getByRole('button', { name: '插入图片', exact: true }).click();
-    await expect(page.getByLabel('Markdown 源码内容')).toHaveValue(/workbench-asset/);
-    await openGuide(app, page, '文档使用指引', '共用编辑器：本地图片');
+    await expect(page.getByLabel('Markdown 源码内容')).toHaveValue(/\.\/assets\/[a-f0-9]{64}\.png/);
+    await openGuide(app, page, '知识库使用指引', '共用编辑器：本地图片');
     await page.keyboard.press('Escape');
     await page.getByRole('button', { name: '即时排版', exact: true }).click();
     const picture = page.getByRole('textbox', { name: '工作内容' }).locator('img');
@@ -316,7 +323,7 @@ test('文档附近和设置可查看共用编辑指引，源码与本地图片�
       ).toHaveCount(0);
     }
     await page.keyboard.press('Escape');
-    await page.getByRole('menuitem', { name: '文档', exact: true }).click();
+    await page.getByRole('menuitem', { name: '知识库', exact: true }).click();
     await page.getByRole('button', { name: '文档 指引文档示例', exact: true }).click();
     await expect(picture).toHaveCount(1);
   } finally {

@@ -59,6 +59,21 @@ export type EmbedCompatibilityMode =
   | 'multimodal-path'
   | 'multimodal-body';
 
+export type EmbedRetryPolicy = {
+  maxRetries?: number;
+  baseDelayMs?: number;
+  maxDelayMs?: number;
+  singleConcurrency?: number;
+  minSingleIntervalMs?: number;
+  perAttemptTimeoutMs?: number;
+};
+
+export type EmbedRateGate = {
+  nextAllowedAt: number;
+  cooldownUntil: number;
+  extraIntervalMs: number;
+};
+
 export type EmbedRequest = {
   protocol: 'openai-compatible' | 'ollama';
   baseUrl: string;
@@ -68,6 +83,8 @@ export type EmbedRequest = {
   signal: AbortSignal;
   modeHint?: EmbedCompatibilityMode;
   onModeDetected?: (mode: EmbedCompatibilityMode) => void;
+  retryPolicy?: EmbedRetryPolicy;
+  rateGate?: EmbedRateGate;
 };
 
 export function isLoopbackUrl(raw: string): boolean {
@@ -129,11 +146,51 @@ function parseJsonObject(text: string): Record<string, unknown> {
 
 function safeNetworkError(status?: number, aborted?: boolean, detail?: string): Error {
   if (aborted) return new Error('模型请求已中止或超时。');
+  if (status === 429) {
+    const suffix = detail ? `（${detail}）` : '';
+    return new Error(`触发模型服务请求频率限制（HTTP 429）${suffix}，请稍候重试或点击补算剩余向量。`);
+  }
   if (status !== undefined) {
     const suffix = detail ? `（${detail}）` : '';
     return new Error(`模型服务返回 HTTP ${status}${suffix}，请检查接口地址、模型名称与 API Key。`);
   }
   return new Error('无法连接模型服务，请检查接口地址、网络状态或是否发生非法重定向。');
+}
+
+function parseRetryAfterMs(header: string | null): number | undefined {
+  if (!header) return undefined;
+  const trimmed = header.trim();
+  if (!trimmed) return undefined;
+  const seconds = Number(trimmed);
+  if (Number.isFinite(seconds) && seconds >= 0) {
+    return Math.min(60_000, Math.max(250, Math.round(seconds * 1000)));
+  }
+  const parsedDate = Date.parse(trimmed);
+  if (Number.isFinite(parsedDate)) {
+    const delta = parsedDate - Date.now();
+    if (delta > 0) return Math.min(60_000, Math.max(250, delta));
+  }
+  return undefined;
+}
+
+function sleepWithAbort(ms: number, signal: AbortSignal): Promise<void> {
+  if (ms <= 0) {
+    if (signal.aborted) return Promise.reject(safeNetworkError(undefined, true));
+    return Promise.resolve();
+  }
+  if (signal.aborted) return Promise.reject(safeNetworkError(undefined, true));
+  return new Promise<void>((resolve, reject) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(safeNetworkError(undefined, true));
+    };
+    const timer = setTimeout(() => {
+      signal.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    timer.unref?.();
+    signal.addEventListener('abort', onAbort, { once: true });
+  });
 }
 
 function sanitizeErrorDetail(raw: string, apiKey?: string): string {
@@ -151,13 +208,14 @@ function sanitizeErrorDetail(raw: string, apiKey?: string): string {
 async function readSafeHttpError(
   response: Response,
   apiKey?: string,
-): Promise<{ error: Error; status: number; detail: string }> {
+): Promise<{ error: Error; status: number; detail: string; retryAfterMs?: number }> {
   const status = response.status;
+  const retryAfterMs = parseRetryAfterMs(response.headers.get('retry-after'));
   const contentType = response.headers.get('content-type') ?? '';
   // Never read or echo raw bodies for auth failures or non-JSON responses.
   if (status === 401 || status === 403 || !contentType.includes('application/json')) {
     await response.body?.cancel();
-    return { error: safeNetworkError(status), status, detail: '' };
+    return { error: safeNetworkError(status), status, detail: '', retryAfterMs };
   }
   let raw = '';
   try {
@@ -179,7 +237,7 @@ async function readSafeHttpError(
       }
     }
   } catch {
-    return { error: safeNetworkError(status), status, detail: '' };
+    return { error: safeNetworkError(status), status, detail: '', retryAfterMs };
   }
   let detail = '';
   try {
@@ -192,7 +250,7 @@ async function readSafeHttpError(
   } catch {
     detail = '';
   }
-  return { error: safeNetworkError(status, false, detail), status, detail };
+  return { error: safeNetworkError(status, false, detail), status, detail, retryAfterMs };
 }
 
 async function readStreamLines(
@@ -870,41 +928,90 @@ export async function embedProviderTexts(
 ): Promise<Float32Array[]> {
   if (!req.texts.length) return [];
   const baseUrl = validateProviderUrl(req.baseUrl);
-  const signal = AbortSignal.any([req.signal, AbortSignal.timeout(120_000)]);
+  const remote = !isLoopbackEndpoint(baseUrl);
+  const policy = req.retryPolicy ?? {};
+  const maxRetries = Math.max(0, policy.maxRetries ?? (remote ? 5 : 3));
+  const baseDelayMs = Math.max(1, policy.baseDelayMs ?? (remote ? 1500 : 200));
+  const maxDelayMs = Math.max(baseDelayMs, policy.maxDelayMs ?? (remote ? 30_000 : 2000));
+  const singleConcurrency = Math.max(1, policy.singleConcurrency ?? (remote ? 2 : 4));
+  const baseSingleIntervalMs = Math.max(0, policy.minSingleIntervalMs ?? (remote ? 350 : 0));
+  const perAttemptTimeoutMs = Math.max(1000, policy.perAttemptTimeoutMs ?? 60_000);
+  const gate: EmbedRateGate = req.rateGate ?? {
+    nextAllowedAt: 0,
+    cooldownUntil: 0,
+    extraIntervalMs: 0,
+  };
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
     ...(req.protocol !== 'ollama' && req.apiKey ? { Authorization: `Bearer ${req.apiKey}` } : {}),
   };
 
-  const postEmbed = async (url: string, body: unknown, expectedCount: number) => {
-    let response: Response;
-    try {
-      response = await send(url, {
-        method: 'POST',
-        redirect: 'error',
-        credentials: 'omit',
-        signal,
-        headers,
-        body: JSON.stringify(body),
-      });
-    } catch {
-      throw safeNetworkError(undefined, signal.aborted);
+  const acquireSlot = async (paced: boolean) => {
+    for (;;) {
+      const now = Date.now();
+      if (gate.cooldownUntil > now) {
+        await sleepWithAbort(gate.cooldownUntil - now, req.signal);
+        continue;
+      }
+      if (!paced) return;
+      const interval = baseSingleIntervalMs + gate.extraIntervalMs;
+      if (interval <= 0) return;
+      const slot = Math.max(now, gate.nextAllowedAt);
+      gate.nextAllowedAt = slot + interval;
+      if (slot > now) {
+        await sleepWithAbort(slot - now, req.signal);
+        // Re-check cooldown in case a concurrent worker triggered 429 while we waited.
+        if (gate.cooldownUntil > Date.now()) continue;
+      }
+      return;
     }
-    if (!response.ok) {
-      return { ok: false as const, ...(await readSafeHttpError(response, req.apiKey)) };
+  };
+
+  const postEmbed = async (url: string, body: unknown, expectedCount: number, paced = false) => {
+    for (let attempt = 0; ; attempt++) {
+      await acquireSlot(paced);
+      const attemptSignal = AbortSignal.any([req.signal, AbortSignal.timeout(perAttemptTimeoutMs)]);
+      let response: Response;
+      try {
+        response = await send(url, {
+          method: 'POST',
+          redirect: 'error',
+          credentials: 'omit',
+          signal: attemptSignal,
+          headers,
+          body: JSON.stringify(body),
+        });
+      } catch {
+        throw safeNetworkError(undefined, req.signal.aborted || attemptSignal.aborted);
+      }
+      if (!response.ok) {
+        const httpErr = await readSafeHttpError(response, req.apiKey);
+        if (httpErr.status === 429 && attempt < maxRetries) {
+          const jitter = 0.85 + Math.random() * 0.3;
+          const backoffMs = Math.min(maxDelayMs, Math.round(baseDelayMs * 2 ** attempt * jitter));
+          const delayMs = httpErr.retryAfterMs ?? backoffMs;
+          gate.cooldownUntil = Math.max(gate.cooldownUntil, Date.now() + delayMs);
+          if (remote) {
+            gate.extraIntervalMs = Math.min(1200, gate.extraIntervalMs + 300);
+          }
+          await sleepWithAbort(delayMs, req.signal);
+          continue;
+        }
+        return { ok: false as const, ...httpErr };
+      }
+      const text = await response.text();
+      if (Buffer.byteLength(text) > MAX_EMBED_BYTES) throw new Error('向量服务响应超过安全体积限制。');
+      let parsed: any;
+      try {
+        parsed = JSON.parse(text);
+      } catch {
+        throw new Error('向量服务返回无效 JSON 响应。');
+      }
+      return {
+        ok: true as const,
+        vectors: extractEmbeddingVectors(parsed, req.protocol, expectedCount),
+      };
     }
-    const text = await response.text();
-    if (Buffer.byteLength(text) > MAX_EMBED_BYTES) throw new Error('向量服务响应超过安全体积限制。');
-    let parsed: any;
-    try {
-      parsed = JSON.parse(text);
-    } catch {
-      throw new Error('向量服务返回无效 JSON 响应。');
-    }
-    return {
-      ok: true as const,
-      vectors: extractEmbeddingVectors(parsed, req.protocol, expectedCount),
-    };
   };
 
   if (req.protocol === 'ollama') {
@@ -932,6 +1039,7 @@ export async function embedProviderTexts(
         multimodalEndpoint,
         { model: req.model, input: [{ type: 'text', text: item }] },
         1,
+        true,
       );
     }
     if (mode === 'multimodal-body') {
@@ -939,9 +1047,10 @@ export async function embedProviderTexts(
         standardEndpoint,
         { model: req.model, input: [{ type: 'text', text: item }] },
         1,
+        true,
       );
     }
-    return postEmbed(standardEndpoint, { model: req.model, input: item }, 1);
+    return postEmbed(standardEndpoint, { model: req.model, input: item }, 1, true);
   };
 
   const embedAllSingleMode = async (
@@ -951,7 +1060,7 @@ export async function embedProviderTexts(
     const startIdx = firstVector ? 1 : 0;
     const rest = normalizedTexts.slice(startIdx);
     const restVectors = rest.length
-      ? await runWithConcurrency(rest, 4, signal, async (item) => {
+      ? await runWithConcurrency(rest, singleConcurrency, req.signal, async (item) => {
           const r = await embedSingle(mode, item);
           if (!r.ok) throw r.error;
           return r.vectors[0];
@@ -998,12 +1107,104 @@ export async function embedProviderTexts(
       req.onModeDetected?.(candidate);
       return embedAllSingleMode(candidate, probe.vectors[0]);
     }
-    if (probe.status === 401 || probe.status === 403) {
+    if (probe.status === 401 || probe.status === 403 || probe.status === 429) {
       throw probe.error;
     }
   }
 
   throw primary.error;
+}
+
+export type RerankRequest = {
+  baseUrl: string;
+  apiKey?: string;
+  model: string;
+  query: string;
+  documents: string[];
+  topN?: number;
+  signal: AbortSignal;
+};
+
+export async function rerankProviderDocuments(
+  req: RerankRequest,
+  send: typeof fetch = fetch,
+): Promise<Array<{ index: number; score: number }>> {
+  if (!req.documents.length) return [];
+  const baseUrl = validateProviderUrl(req.baseUrl);
+  const endpoint =
+    baseUrl.endsWith('/rerank') || baseUrl.endsWith('/text-rerank') ? baseUrl : `${baseUrl}/rerank`;
+  const signal = AbortSignal.any([req.signal, AbortSignal.timeout(30_000)]);
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    ...(req.apiKey ? { Authorization: `Bearer ${req.apiKey}` } : {}),
+  };
+  let response: Response;
+  try {
+    response = await send(endpoint, {
+      method: 'POST',
+      redirect: 'error',
+      credentials: 'omit',
+      signal,
+      headers,
+      body: JSON.stringify({
+        model: req.model,
+        query: req.query,
+        documents: req.documents,
+        top_n: Math.min(req.topN ?? req.documents.length, req.documents.length),
+        return_documents: false,
+      }),
+    });
+  } catch {
+    throw safeNetworkError(undefined, signal.aborted);
+  }
+  if (!response.ok) {
+    const err = await readSafeHttpError(response, req.apiKey);
+    throw err.error;
+  }
+  const text = await response.text();
+  if (Buffer.byteLength(text) > MAX_EMBED_BYTES) throw new Error('重排服务响应超过安全体积限制。');
+  let parsed: any;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    throw new Error('重排服务返回无效 JSON 响应。');
+  }
+  const rawList: unknown[] = Array.isArray(parsed?.results)
+    ? parsed.results
+    : Array.isArray(parsed?.output?.results)
+      ? parsed.output.results
+      : Array.isArray(parsed?.data)
+        ? parsed.data
+        : [];
+  const seen = new Set<number>();
+  const out: Array<{ index: number; score: number }> = [];
+  for (const item of rawList) {
+    if (!item || typeof item !== 'object') continue;
+    const obj = item as Record<string, unknown>;
+    const idx = Number(obj.index);
+    const score = Number(obj.relevance_score ?? obj.score);
+    if (
+      !Number.isInteger(idx) ||
+      idx < 0 ||
+      idx >= req.documents.length ||
+      seen.has(idx) ||
+      !Number.isFinite(score)
+    )
+      continue;
+    seen.add(idx);
+    out.push({ index: idx, score });
+  }
+  if (!out.length) throw new Error('重排服务未返回有效排序结果。');
+  // Normalize unbounded logit scores (outside [0, 1]) via sigmoid so scores remain comparable.
+  const needsNormalization = out.some((item) => item.score < 0 || item.score > 1);
+  const normalized = needsNormalization
+    ? out.map((item) => ({
+        index: item.index,
+        score: 1 / (1 + Math.exp(-Math.max(-50, Math.min(50, item.score)))),
+      }))
+    : out;
+  normalized.sort((a, b) => b.score - a.score);
+  return normalized;
 }
 
 function rowToProvider(row: Record<string, unknown>): ModelProvider {

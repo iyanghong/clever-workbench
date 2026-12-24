@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "kind": "feature",
   "id": "search-and-open",
-  "revision": 1,
+  "revision": 2,
   "title": "全局搜索与结果快捷操作",
   "platforms": [
     "darwin",
@@ -34,7 +34,7 @@
       "id": "query",
       "title": "输入关键词",
       "action": "在搜索框输入名称、地址、用户名或普通正文关键词。",
-      "expectedResult": "短暂显示查找状态后列出对象类别、名称和背景；密码、Token、私钥等秘密内容不参与搜索。"
+      "expectedResult": "短暂显示查找状态后列出对象类别、名称和背景；密码、Token、私钥等秘密内容不参与搜索。 知识库可在本机查找已解析的正文，命中结果可显示页码、工作表、幻灯片或章节。敏感待审文件只提示正文匹配。"
     },
     {
       "id": "select",

@@ -8,6 +8,7 @@ import { Readable } from 'node:stream';
 import { Backups } from '../electron/backup';
 import { Vault } from '../electron/vault';
 import { Store } from '../electron/store';
+import { knowledgeCounts } from '../electron/knowledge/validation';
 import { encryptArchive } from '../electron/encrypted-archive';
 import { inspectToolPackage, sha256 } from '../electron/marketplace/package';
 import { ToolRepository } from '../electron/marketplace/repository';
@@ -127,7 +128,7 @@ test('真实工作台 v13 独立样本可预检和迁移，初始化官方源并
   );
   expect(info).toMatchObject({ installedTools: 0 });
   await target.backups.restore(info.token);
-  expect(target.store.db.prepare('PRAGMA user_version').get()?.user_version).toBe(15);
+  expect(target.store.db.prepare('PRAGMA user_version').get()?.user_version).toBe(17);
   expect(target.sources.list()).toMatchObject([{ id: 'official', builtin: true }]);
   expect(target.store.snapshot().favorites).toContainEqual({ kind: 'tool', id: 'zip-text' });
   expect(target.repo.installed()).toEqual([]);
@@ -144,11 +145,11 @@ test('已认证但工具缺失、文件损坏、数据库过新、声明不符�
     before = target.store.generation;
   const original = await inspectToolPackage(await toolFixture({ id: 'local-tool' }));
   await target.repo.install(original);
-  for (const failure of ['missing', 'broken', 'v16', 'metadata', 'kv', 'extra', 'count', 'path']) {
+  for (const failure of ['missing', 'broken', 'v18', 'metadata', 'kv', 'extra', 'count', 'path']) {
     const file = path.join(store.root, randomUUID() + '.sqlite');
     await backup(store.db, file);
     const db = new DatabaseSync(file);
-    if (failure === 'v16') db.exec('PRAGMA user_version=16');
+    if (failure === 'v18') db.exec('PRAGMA user_version=18');
     if (failure === 'metadata') db.exec("UPDATE installed_tools SET permissionsJson='[]'");
     if (failure === 'kv')
       db.prepare('INSERT INTO tool_kv VALUES(?,?,?,1)').run(
@@ -168,6 +169,7 @@ test('已认证但工具缺失、文件损坏、数据库过新、声明不符�
       entries.push(['tool-packages/' + original.hash + '.cwbtool', original.bytes]);
     const manifest = {
       format: 'clever-workbench',
+      knowledge: knowledgeCounts(store.db),
       version: 1,
       createdAt: new Date().toISOString(),
       tasks: 0,
@@ -189,7 +191,7 @@ test('已认证但工具缺失、文件损坏、数据库过新、声明不符�
       vault.config(),
     );
     await expect(target.backups.inspect(out, password), failure).rejects.toThrow(
-      failure === 'v16' ? /数据库/ : /工具|清单|文件/,
+      failure === 'v18' ? /数据库/ : /工具|清单|文件/,
     );
     expect(target.store.generation).toBe(before);
     expect(target.backups.prepared.size).toBe(0);

@@ -41,6 +41,12 @@ test('系统动作收纳后支持键盘、保存及弹窗关闭焦点链', async
     await expect(menu.getByRole('menuitem', { name: '系统信息', exact: true })).toBeFocused();
     await page.keyboard.press('Tab');
     await expect(menu).toHaveCount(0);
+    await expect(page.getByRole('button', { name: /^向工作台 Agent 询问系统 / })).toBeFocused();
+    await page.keyboard.press('Tab');
+    await expect(
+      page.getByRole('button', { name: '禁止 Agent 读取与索引', exact: true }),
+    ).toBeFocused();
+    await page.keyboard.press('Tab');
     const favorite = page.getByRole('button', { name: '设为常用系统', exact: true });
     await expect(favorite).toBeFocused();
     await favorite.click();

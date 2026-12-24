@@ -14,11 +14,17 @@ const kindWords = {
   database: '数据库',
   other: '其他资源',
 };
-export function searchWorkspace(db: DatabaseSync, ledger: Ledger, query: unknown): SearchHit[] {
+export function searchWorkspace(
+  db: DatabaseSync,
+  ledger: Ledger,
+  query: unknown,
+  knowledge?: import('./knowledge/library').KnowledgeLibrary,
+): SearchHit[] {
   if (typeof query !== 'string' || query.length > 1000) throw new Error('搜索内容无效或过长。');
   const terms = [...new Set(normalize(query).trim().split(/\s+/).filter(Boolean))];
   if (!terms.length) return [];
   if (terms.length > 30) throw new Error('搜索关键词过多。');
+  const knowledgeHits = knowledge?.cache.search(query);
   const data = { ...ledger.snapshot(), ...new WorkspaceLedger(db).snapshot() },
     entries: Entry[] = [];
   const documentTitles = new Map(
@@ -216,6 +222,7 @@ export function searchWorkspace(db: DatabaseSync, ledger: Ledger, query: unknown
       )
       .all();
     for (const row of rows) {
+      const match = kind === 'document' ? knowledgeHits?.get(String(row.id)) : undefined;
       const body = String(row.markdown),
         plain = body.replace(/!\[[^\]]*\]\([^)]+\)/g, '[图片]').replace(/\s+/g, ' ');
       add(
@@ -225,9 +232,13 @@ export function searchWorkspace(db: DatabaseSync, ledger: Ledger, query: unknown
           title: String(row.title) || '未命名文档',
           context:
             context(row as Partial<ObjectContext>, row.projectId as string | null) || '未分类',
-          summary: plain.slice(0, 120),
+          summary: match
+            ? [match.locator?.label, match.snippet].filter(Boolean).join(' · ')
+            : plain.slice(0, 120),
+          ...(match?.locator ? { locator: match.locator } : {}),
         },
         body +
+          (match ? ' ' + terms.join(' ') : '') +
           (kind === 'document'
             ? ' ' +
               [

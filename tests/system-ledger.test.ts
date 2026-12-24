@@ -142,7 +142,7 @@ test(
           original.workspace.data.projects.find((p: any) => p.id === old.projectId).name,
         );
     }
-    expect(snapshot.documents).toEqual(original.workspace.data.documents);
+    expect(snapshot.documents).toMatchObject(original.workspace.data.documents);
     const vault = new Vault(store);
     try {
       await vault.unlock(password);

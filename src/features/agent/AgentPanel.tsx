@@ -1,10 +1,16 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Button, Input, Select, Tooltip } from 'antd';
 import {
+  ArrowCounterClockwiseIcon,
   ArrowUpRightIcon,
+  AtIcon,
+  BookmarkSimpleIcon,
   CheckIcon,
   ClockCounterClockwiseIcon,
+  HeartbeatIcon,
+  LockIcon,
   LockKeyOpenIcon,
+  LockOpenIcon,
   PaperPlaneTiltIcon,
   PencilSimpleIcon,
   PlusIcon,
@@ -19,99 +25,34 @@ import {
   type AgentSession,
   type AgentSessionSummary,
   type AgentState,
+  type AgentVerifiedCitation,
 } from '../../agent-types';
+import type { Route } from '../../app/modules';
+import type { Snapshot } from '../../types';
 import { Dialog } from '../../shared/Dialog';
 import { cleanIpcError } from '../../shared/ipc-error';
 import { openDialogSelector } from '../../shared/modal-state';
+import {
+  directoryAllowed,
+  directoryOf,
+  scopeLabel,
+  spaceContext,
+  writableTargets,
+  type NoteTarget,
+} from '../../knowledge-types';
 import { useVault } from '../vault/VaultProvider';
+import { AgentMarkdown, AgentSourcesDrawer } from './AgentMarkdown';
+import { AgentAuditDrawer } from './AgentAuditDrawer';
 import './agent.css';
 
-function renderSafeMarkdown(text: string) {
-  const lines = text.replace(/\r\n?/g, '\n').split('\n');
-  const blocks: Array<
-    | { kind: 'code'; lang: string; content: string }
-    | { kind: 'heading'; text: string }
-    | { kind: 'list'; items: string[] }
-    | { kind: 'p'; text: string }
-  > = [];
-
-  let i = 0;
-  while (i < lines.length) {
-    const line = lines[i];
-    const fence = /^```(\w*)/.exec(line.trim());
-    if (fence) {
-      const codeLines: string[] = [];
-      i++;
-      while (i < lines.length && !lines[i].trim().startsWith('```')) {
-        codeLines.push(lines[i]);
-        i++;
-      }
-      if (i < lines.length) i++;
-      blocks.push({ kind: 'code', lang: fence[1], content: codeLines.join('\n') });
-      continue;
-    }
-    const heading = /^#{1,6}\s+(.+)/.exec(line);
-    if (heading) {
-      blocks.push({ kind: 'heading', text: heading[1] });
-      i++;
-      continue;
-    }
-    if (/^\s*[-*]\s+/.test(line)) {
-      const items: string[] = [];
-      while (i < lines.length && /^\s*[-*]\s+/.test(lines[i])) {
-        items.push(lines[i].replace(/^\s*[-*]\s+/, ''));
-        i++;
-      }
-      blocks.push({ kind: 'list', items });
-      continue;
-    }
-    if (!line.trim()) {
-      i++;
-      continue;
-    }
-    const para: string[] = [];
-    while (
-      i < lines.length &&
-      lines[i].trim() &&
-      !lines[i].trim().startsWith('```') &&
-      !/^#{1,6}\s+/.test(lines[i]) &&
-      !/^\s*[-*]\s+/.test(lines[i])
-    ) {
-      para.push(lines[i]);
-      i++;
-    }
-    blocks.push({ kind: 'p', text: para.join('\n') });
-  }
-
-  return (
-    <div className="agent-md">
-      {blocks.map((block, idx) => {
-        if (block.kind === 'code') {
-          return (
-            <pre key={idx}>
-              <code>{block.content}</code>
-            </pre>
-          );
-        }
-        if (block.kind === 'heading') return <h3 key={idx}>{block.text}</h3>;
-        if (block.kind === 'list') {
-          return (
-            <ul key={idx}>
-              {block.items.map((item, j) => (
-                <li key={j}>{item}</li>
-              ))}
-            </ul>
-          );
-        }
-        return (
-          <p key={idx} style={{ whiteSpace: 'pre-wrap' }}>
-            {block.text}
-          </p>
-        );
-      })}
-    </div>
-  );
-}
+export type AgentPanelLaunchRequest = {
+  id: number;
+  prompt?: string;
+  mountedContexts?: AgentPageContext[];
+  scopeLocked?: boolean;
+  openAudit?: boolean;
+  autoSend?: boolean;
+};
 
 const toolStatusLabels: Record<string, string> = {
   running: '执行中…',
@@ -126,11 +67,17 @@ export function AgentPanel({
   open,
   onClose,
   pageContext,
+  launchRequest,
+  onLaunchHandled,
+  onNavigate,
   onOpenSettings,
 }: {
   open: boolean;
   onClose: () => void;
   pageContext: AgentPageContext | null;
+  launchRequest?: AgentPanelLaunchRequest | null;
+  onLaunchHandled?: (id: number) => void;
+  onNavigate: (route: Route) => Promise<void>;
   onOpenSettings: () => void;
 }) {
   const vault = useVault();
@@ -138,14 +85,21 @@ export function AgentPanel({
   const [sessions, setSessions] = useState<AgentSessionSummary[]>([]);
   const [activeSession, setActiveSession] = useState<AgentSession | null>(null);
   const [showSessions, setShowSessions] = useState(false);
+  const [showAudit, setShowAudit] = useState(false);
   const [confirmClearAll, setConfirmClearAll] = useState(false);
   const [sessionQuery, setSessionQuery] = useState('');
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameValue, setRenameValue] = useState('');
   const [input, setInput] = useState('');
   const [attachContext, setAttachContext] = useState(true);
+  const [mountedContexts, setMountedContexts] = useState<AgentPageContext[]>([]);
+  const [scopeLocked, setScopeLocked] = useState(false);
+  const [showMountPicker, setShowMountPicker] = useState(false);
+  const [mountQuery, setMountQuery] = useState('');
+  const [workspaceSnapshot, setWorkspaceSnapshot] = useState<Snapshot | null>(null);
   const [error, setError] = useState('');
   const [streaming, setStreaming] = useState(false);
+  const [targets, setTargets] = useState<Record<string, NoteTarget>>({});
   const [submittingApprovals, setSubmittingApprovals] = useState<Set<string>>(() => new Set());
   const [consentPrompt, setConsentPrompt] = useState<{
     providerId: string;
@@ -156,34 +110,47 @@ export function AgentPanel({
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const activeSessionIdRef = useRef<string | null>(null);
   activeSessionIdRef.current = activeSession?.id ?? null;
+  const handledLaunchIdRef = useRef<number>(0);
+  const mountPickerFromAtRef = useRef<boolean>(false);
+
+  const refreshWorkspaceSnapshot = useCallback(() => {
+    void window.desktop
+      .snapshot()
+      .then(setWorkspaceSnapshot)
+      .catch(() => {});
+  }, []);
 
   useEffect(() => {
     setAttachContext(true);
   }, [pageContext?.kind, pageContext?.id]);
 
-  // Esc closes session drawer first, then closes panel and returns focus to toolbar trigger.
+  // Esc closes mount picker -> audit drawer -> session drawer -> panel and returns focus to toolbar trigger.
   useEffect(() => {
     if (!open) return;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== 'Escape' || event.isComposing) return;
       if (document.querySelector(openDialogSelector)) return;
       event.preventDefault();
-      if (showSessions) setShowSessions(false);
+      if (showMountPicker) setShowMountPicker(false);
+      else if (showAudit) setShowAudit(false);
+      else if (showSessions) setShowSessions(false);
       else onClose();
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [open, showSessions, onClose]);
+  }, [open, showMountPicker, showAudit, showSessions, onClose]);
 
   const refreshStateAndSessions = useCallback(
     async (ensureActive = false) => {
       try {
-        const [st, list] = await Promise.all([
+        const [st, list, snap] = await Promise.all([
           window.desktop.agent.state(),
           window.desktop.agent.listSessions(sessionQuery),
+          window.desktop.snapshot(),
         ]);
         setAgentState(st);
         setSessions(list);
+        setWorkspaceSnapshot(snap);
         setStreaming(Boolean(st.runningSessionId));
 
         const curId = activeSessionIdRef.current;
@@ -208,6 +175,9 @@ export function AgentPanel({
   useEffect(() => {
     if (!open) return;
     void refreshStateAndSessions(true);
+    return window.desktop.knowledge.onChanged(() => {
+      void refreshStateAndSessions(false);
+    });
   }, [open, refreshStateAndSessions]);
 
   useEffect(() => {
@@ -277,7 +247,29 @@ export function AgentPanel({
         });
         return;
       }
+      if (event.kind === 'approval-updated') {
+        refreshWorkspaceSnapshot();
+        if (event.sessionId !== activeSessionIdRef.current) return;
+        setActiveSession((prev) => {
+          if (!prev || prev.id !== event.sessionId) return prev;
+          return {
+            ...prev,
+            messages: prev.messages.map((m) =>
+              m.id === event.messageId
+                ? {
+                    ...m,
+                    approvals: (m.approvals ?? []).map((a) =>
+                      a.token === event.card.token ? event.card : a,
+                    ),
+                  }
+                : m,
+            ),
+          };
+        });
+        return;
+      }
       if (event.kind === 'approval-resolved') {
+        refreshWorkspaceSnapshot();
         if (event.sessionId !== activeSessionIdRef.current) return;
         setActiveSession((prev) => {
           if (!prev || prev.id !== event.sessionId) return prev;
@@ -318,6 +310,19 @@ export function AgentPanel({
         });
         return;
       }
+      if (event.kind === 'citations-updated') {
+        if (event.sessionId !== activeSessionIdRef.current) return;
+        setActiveSession((prev) => {
+          if (!prev || prev.id !== event.sessionId) return prev;
+          return {
+            ...prev,
+            messages: prev.messages.map((m) =>
+              m.id === event.messageId ? { ...m, citations: event.citations } : m,
+            ),
+          };
+        });
+        return;
+      }
       if (event.kind === 'compacted') {
         if (event.sessionId !== activeSessionIdRef.current) return;
         setActiveSession((prev) =>
@@ -329,6 +334,7 @@ export function AgentPanel({
       }
       if (event.kind === 'stream-end') {
         setStreaming(false);
+        refreshWorkspaceSnapshot();
         if (event.sessionId === activeSessionIdRef.current) {
           void window.desktop.agent
             .getSession(event.sessionId)
@@ -339,13 +345,11 @@ export function AgentPanel({
       }
     });
     return unsub;
-  }, [refreshStateAndSessions, sessionQuery]);
+  }, [refreshStateAndSessions, refreshWorkspaceSnapshot, sessionQuery]);
 
   useEffect(() => {
     if (open) messagesEndRef.current?.scrollIntoView({ block: 'end' });
   }, [open, activeSession?.messages.length, streaming]);
-
-  if (!open) return null;
 
   const enabledProviders = (agentState?.providers ?? []).filter((p) => p.enabled);
   const currentProviderId =
@@ -366,17 +370,117 @@ export function AgentPanel({
     (o) => o.provider.id === currentProviderId && o.model === currentModel,
   )?.key;
 
-  // Never show or attach a pageContext that is marked excluded!
-  const visiblePageContext =
-    pageContext &&
-    !(
-      (pageContext.kind === 'system' &&
-        agentState?.settings.excludedSystemIds.includes(pageContext.id)) ||
-      (pageContext.kind === 'document' &&
-        agentState?.settings.excludedDocumentIds.includes(pageContext.id))
-    )
-      ? pageContext
-      : null;
+  const excludedSystems = new Set(agentState?.settings.excludedSystemIds ?? []);
+  const excludedDocs = new Set(agentState?.settings.excludedDocumentIds ?? []);
+  const docById = new Map((workspaceSnapshot?.documents ?? []).map((d) => [d.id, d]));
+  const spaces = workspaceSnapshot?.knowledgeSpaces ?? [];
+  const permissions = agentState?.settings.authorizedSpaces ?? {};
+  const noteOptions = writableTargets(spaces, permissions).map((t) => ({
+    value: JSON.stringify(t),
+    label: spaces.find((s) => s.id === t.spaceId)?.name + ' / ' + (t.directory || '根目录'),
+    target: t,
+  }));
+  const available = new Set(
+    spaces
+      .filter(
+        (s) =>
+          s.ready &&
+          Object.hasOwn(permissions, s.id) &&
+          agentState?.settings.capabilities.documentsRead,
+      )
+      .map((s) => s.id),
+  );
+  const taskSystemById = new Map((workspaceSnapshot?.tasks ?? []).map((t) => [t.id, t.systemId]));
+
+  const isContextExcluded = (c: AgentPageContext) => {
+    if (c.kind === 'system') return excludedSystems.has(c.id);
+    if (c.kind === 'space' || c.kind === 'directory') {
+      const { spaceId, directory } = spaceContext(c.id);
+      return (
+        !available.has(spaceId) ||
+        (c.kind === 'directory' && !directoryAllowed(permissions, spaceId, directory))
+      );
+    }
+    if (c.kind === 'document') {
+      const doc = docById.get(c.id);
+      if (
+        excludedDocs.has(c.id) ||
+        !doc?.spaceId ||
+        !available.has(doc.spaceId) ||
+        !doc.relativePath ||
+        doc.missingAt ||
+        doc.deletedAt !== null ||
+        doc.sensitivityStatus === 'pending-review' ||
+        !directoryAllowed(permissions, doc.spaceId, directoryOf(doc.relativePath))
+      )
+        return true;
+      const sysId = doc.systemId;
+      return Boolean(sysId && excludedSystems.has(sysId));
+    }
+    const sysId = taskSystemById.get(c.id);
+    return Boolean(sysId && excludedSystems.has(sysId));
+  };
+
+  // Filter mountedContexts against current exclusions (including owning system exclusions)
+  const safeMountedContexts = mountedContexts.filter((c) => !isContextExcluded(c));
+
+  // Build searchable candidates for `@` mount picker
+  const mountCandidates: AgentPageContext[] = (() => {
+    if (!workspaceSnapshot) return [];
+    const q = mountQuery.trim().normalize('NFKC').toLowerCase();
+    const out: AgentPageContext[] = [];
+    for (const s of workspaceSnapshot.systems) {
+      if (excludedSystems.has(s.id)) continue;
+      if (q && !s.name.normalize('NFKC').toLowerCase().includes(q)) continue;
+      out.push({ kind: 'system', id: s.id, title: s.name });
+    }
+    for (const s of spaces) {
+      if (!available.has(s.id)) continue;
+      if (!q || s.name.normalize('NFKC').toLowerCase().includes(q))
+        out.push({ kind: 'space', id: s.id, title: s.name });
+      for (const dir of s.directories) {
+        const title = s.name + ' / ' + dir;
+        if (
+          directoryAllowed(permissions, s.id, dir) &&
+          (!q || title.normalize('NFKC').toLowerCase().includes(q))
+        )
+          out.push({ kind: 'directory', id: s.id + '/' + dir, title: title.slice(0, 500) });
+      }
+    }
+    for (const d of workspaceSnapshot.documents) {
+      if (d.deletedAt !== null) continue;
+      if (isContextExcluded({ kind: 'document', id: d.id, title: d.title })) continue;
+      const title = d.title || '未命名文档';
+      if (q && !title.normalize('NFKC').toLowerCase().includes(q)) continue;
+      out.push({ kind: 'document', id: d.id, title });
+    }
+    for (const t of workspaceSnapshot.tasks) {
+      if (t.deletedAt !== null) continue;
+      if (t.systemId && excludedSystems.has(t.systemId)) continue;
+      if (q && !t.title.normalize('NFKC').toLowerCase().includes(q)) continue;
+      out.push({ kind: 'task', id: t.id, title: t.title });
+    }
+    return out.slice(0, 40);
+  })();
+
+  function toggleMountedContext(item: AgentPageContext, stripTrailingAt = false) {
+    setMountedContexts((prev) => {
+      const exists = prev.some((p) => p.kind === item.kind && p.id === item.id);
+      if (exists) return prev.filter((p) => !(p.kind === item.kind && p.id === item.id));
+      if (prev.length >= 20) return prev;
+      return [...prev, item];
+    });
+    if (stripTrailingAt) {
+      setInput((prev) => prev.replace(/(^|\s)@[^\s@]{0,24}$/, '$1'));
+      if (mountPickerFromAtRef.current) {
+        mountPickerFromAtRef.current = false;
+        setShowMountPicker(false);
+      }
+    }
+  }
+
+  // Never show or attach a pageContext that is marked excluded (directly or via owning system)!
+  const visiblePageContext = pageContext && !isContextExcluded(pageContext) ? pageContext : null;
 
   const vaultLockedForChat =
     vault.status.mode === 'password' && !vault.status.unlocked && Boolean(currentProvider?.hasApiKey);
@@ -406,9 +510,27 @@ export function AgentPanel({
     }
   }
 
-  async function submitMessage(text: string) {
-    if (!activeSession || streaming || !text.trim()) return;
-    if (currentProvider && isRemoteEndpointUrl(currentProvider.baseUrl) && !currentProvider.cloudConsentAt) {
+  async function submitMessage(
+    text: string,
+    overrides?: {
+      mounted?: AgentPageContext[];
+      locked?: boolean;
+      targetSession?: AgentSession;
+      skipConsentCheck?: boolean;
+    },
+  ) {
+    const targetSess = overrides?.targetSession ?? activeSession;
+    if (!targetSess || streaming || !text.trim()) return;
+    if (overrides?.mounted?.some(isContextExcluded)) {
+      setError('所选资料未授权、已失联或待审核，请检查空间权限与文件状态。');
+      return;
+    }
+    if (
+      !overrides?.skipConsentCheck &&
+      currentProvider &&
+      isRemoteEndpointUrl(currentProvider.baseUrl) &&
+      !currentProvider.cloudConsentAt
+    ) {
       setConsentPrompt({
         providerId: currentProvider.id,
         providerName: currentProvider.name,
@@ -421,14 +543,32 @@ export function AgentPanel({
       const ok = await vault.ensureUnlocked();
       if (!ok) return;
     }
+    if (
+      !overrides?.mounted &&
+      mountedContexts.length &&
+      scopeLocked &&
+      !safeMountedContexts.length
+    ) {
+      setError('挂载范围已不可用，请重新选择。');
+      return;
+    }
+    const effectiveMounted = overrides?.mounted ?? safeMountedContexts;
+    const effectiveLocked =
+      overrides?.locked !== undefined
+        ? overrides.locked
+        : effectiveMounted.length > 0
+          ? scopeLocked
+          : false;
     setError('');
     setInput('');
     setStreaming(true);
     try {
       const updated = await window.desktop.agent.sendMessage({
-        sessionId: activeSession.id,
+        sessionId: targetSess.id,
         content: text,
-        pageContext: attachContext ? visiblePageContext : null,
+        pageContext: effectiveMounted.length ? null : attachContext ? visiblePageContext : null,
+        mountedContexts: effectiveMounted.length ? effectiveMounted : undefined,
+        scopeLocked: effectiveMounted.length ? effectiveLocked : false,
       });
       setActiveSession(updated);
       setSessions(await window.desktop.agent.listSessions(sessionQuery));
@@ -438,6 +578,56 @@ export function AgentPanel({
     } finally {
       setStreaming(false);
     }
+  }
+
+  // Handle incoming launch requests from business modules (Documents, Ledger, Tasks, Review)
+  useEffect(() => {
+    if (!open || !launchRequest || launchRequest.id === handledLaunchIdRef.current) return;
+    if (!activeSession && !launchRequest.openAudit) return;
+    handledLaunchIdRef.current = launchRequest.id;
+    onLaunchHandled?.(launchRequest.id);
+
+    if (launchRequest.openAudit) {
+      setShowSessions(false);
+      setShowAudit(true);
+      refreshWorkspaceSnapshot();
+      return;
+    }
+    setShowAudit(false);
+    setShowSessions(false);
+    const nextMounted = launchRequest.mountedContexts ?? [];
+    setMountedContexts(nextMounted);
+    setScopeLocked(Boolean(launchRequest.scopeLocked && nextMounted.length > 0));
+    if (launchRequest.prompt) {
+      if (launchRequest.autoSend && enabledProviders.length && !streaming) {
+        void submitMessage(launchRequest.prompt, {
+          mounted: nextMounted,
+          locked: Boolean(launchRequest.scopeLocked && nextMounted.length > 0),
+        });
+      } else {
+        setInput(launchRequest.prompt);
+      }
+    }
+  }, [
+    open,
+    launchRequest,
+    activeSession,
+    enabledProviders.length,
+    streaming,
+    refreshWorkspaceSnapshot,
+  ]);
+
+  if (!open) return null;
+
+  async function handleCaptureConversation() {
+    if (!activeSession || streaming || !activeSession.messages.length) return;
+    const prompt = [
+      '请将我们本次对话中已经确认的分析结论、处理步骤与注意事项沉淀为可复用的原生笔记：',
+      '1. 综合所选 PDF、演示文稿、表格、Word 和笔记中能核验的内容，保留来源与定位信息。调用 host.documents.create 新建 Markdown 笔记，我会在审批时选择空间和目录。',
+      '2. 若适合挂接到对应服务或部署节点，请顺带提议建立文档引用（host.ledger.link-document）。',
+      '3. 严禁写入任何受保护凭据明文；所有写入均通过待确认卡片交由我审阅确认。',
+    ].join('\n');
+    await submitMessage(prompt);
   }
 
   async function handleContinue() {
@@ -470,7 +660,16 @@ export function AgentPanel({
   async function handleApproval(token: string, approved: boolean) {
     setSubmittingApprovals((prev) => new Set(prev).add(token));
     try {
-      await window.desktop.agent.respondApproval(token, approved);
+      await window.desktop.agent.respondApproval(
+        token,
+        approved,
+        approved ? targets[token] : undefined,
+      );
+      setTargets((prev) => {
+        const next = { ...prev };
+        delete next[token];
+        return next;
+      });
     } catch (cause) {
       setError(cleanIpcError(cause));
     } finally {
@@ -479,6 +678,28 @@ export function AgentPanel({
         next.delete(token);
         return next;
       });
+    }
+  }
+
+  async function handleOpenCitation(citation: AgentVerifiedCitation, section?: string) {
+    try {
+      if (citation.kind === 'document') {
+        await onNavigate({
+          module: 'documents',
+          objectId: citation.objectId,
+          locator: citation.locator,
+          ...(section && (!citation.locator || citation.locator.type === 'heading')
+            ? { heading: section }
+            : {}),
+        });
+      } else if (citation.kind === 'system') {
+        await onNavigate({ module: 'ledger', objectId: citation.objectId });
+      } else {
+        await onNavigate({ module: 'tasks', objectId: citation.objectId });
+      }
+      if (window.innerWidth <= 960) onClose();
+    } catch (cause) {
+      setError(cleanIpcError(cause));
     }
   }
 
@@ -492,6 +713,32 @@ export function AgentPanel({
           <RobotIcon size={18} />
           <span>{activeSession?.title || '工作台 Agent'}</span>
         </div>
+        <Tooltip title="知识库体检">
+          <Button
+            type={showAudit ? 'primary' : 'text'}
+            size="small"
+            aria-label="打开知识库体检"
+            aria-expanded={showAudit}
+            icon={<HeartbeatIcon size={16} />}
+            onClick={() => {
+              setShowSessions(false);
+              setShowAudit((v) => {
+                if (!v) refreshWorkspaceSnapshot();
+                return !v;
+              });
+            }}
+          />
+        </Tooltip>
+        <Tooltip title="沉淀本次对话为笔记">
+          <Button
+            type="text"
+            size="small"
+            aria-label="沉淀本次对话"
+            disabled={streaming || !activeSession?.messages.length || !enabledProviders.length}
+            icon={<BookmarkSimpleIcon size={16} />}
+            onClick={() => void handleCaptureConversation()}
+          />
+        </Tooltip>
         <Tooltip title="历史会话">
           <Button
             type={showSessions ? 'primary' : 'text'}
@@ -499,7 +746,10 @@ export function AgentPanel({
             aria-label="切换历史会话列表"
             aria-expanded={showSessions}
             icon={<ClockCounterClockwiseIcon size={16} />}
-            onClick={() => setShowSessions((v) => !v)}
+            onClick={() => {
+              setShowAudit(false);
+              setShowSessions((v) => !v);
+            }}
           />
         </Tooltip>
         <Tooltip title="新开会话">
@@ -558,6 +808,65 @@ export function AgentPanel({
             立即解锁
           </Button>
         </div>
+      )}
+
+      {agentState?.indexStatus.needsVectorRebuild && (
+        <div className="agent-panel-subbar" role="status">
+          <span style={{ fontSize: 12, flex: 1 }}>
+            {agentState.indexStatus.rebuildReason ??
+              '索引分块结构已升级，点击一键重算向量（重算前自动使用关键词检索）。'}
+          </span>
+          <Button
+            size="small"
+            type="primary"
+            disabled={streaming || agentState.indexStatus.state === 'indexing'}
+            onClick={async () => {
+              try {
+                if (vault.status.mode === 'password' && !vault.status.unlocked) {
+                  const ok = await vault.ensureUnlocked();
+                  if (!ok) return;
+                }
+                await window.desktop.agent.rebuildIndex();
+              } catch (cause) {
+                setError(cleanIpcError(cause));
+              }
+            }}
+          >
+            一键重算向量
+          </Button>
+        </div>
+      )}
+
+      {showAudit && (
+        <AgentAuditDrawer
+          snapshot={workspaceSnapshot}
+          canRead={(target) => !isContextExcluded(target)}
+          excludedSystemIds={agentState?.settings.excludedSystemIds ?? []}
+          excludedDocumentIds={agentState?.settings.excludedDocumentIds ?? []}
+          disabled={streaming || !enabledProviders.length}
+          onClose={() => setShowAudit(false)}
+          onOpenTarget={(target) => {
+            if (target.kind === 'directory' || target.kind === 'space') return;
+            void handleOpenCitation({
+              refKey: '0',
+              kind: target.kind,
+              objectId: target.id,
+              title: target.title,
+            });
+          }}
+          onLaunchDeepAudit={(targets, prompt) => {
+            setShowAudit(false);
+            setMountedContexts(targets);
+            setScopeLocked(false);
+            void submitMessage(prompt, { mounted: targets, locked: false });
+          }}
+          onLaunchTaskCapture={(task, prompt) => {
+            setShowAudit(false);
+            setMountedContexts([task]);
+            setScopeLocked(false);
+            void submitMessage(prompt, { mounted: [task], locked: false });
+          }}
+        />
       )}
 
       {showSessions && (
@@ -668,14 +977,27 @@ export function AgentPanel({
             <RobotIcon size={28} />
             <h3>工作台 Agent</h3>
             <p>
-              可以检索技术文档、查询台账非凭据详情与操作指引，调用已授权内置与外部工具，并在你确认后创建任务或技术文档。
+              可以检索知识文档、查询台账非凭据详情与操作指引，调用已授权内置与外部工具，并在你确认后创建任务或笔记。
             </p>
           </div>
         ) : (
           activeSession.messages.map((msg) => (
             <article key={msg.id} className={`agent-msg ${msg.role}`}>
-              {msg.pageContext && (
-                <span className="agent-msg-context-tag">附带背景：{msg.pageContext.title}</span>
+              {msg.mountedContexts && msg.mountedContexts.length > 0 ? (
+                <div className="agent-msg-context-tags">
+                  {msg.mountedContexts.map((c) => (
+                    <span key={`${c.kind}:${c.id}`} className="agent-msg-context-tag">
+                      @{scopeLabel(c.kind)}·{c.title}
+                    </span>
+                  ))}
+                  <span className={`agent-scope-tag ${msg.scopeLocked ? 'locked' : ''}`}>
+                    {msg.scopeLocked ? '仅限所选' : '优先聚焦'}
+                  </span>
+                </div>
+              ) : (
+                msg.pageContext && (
+                  <span className="agent-msg-context-tag">附带背景：{msg.pageContext.title}</span>
+                )
               )}
 
               {msg.toolCalls && msg.toolCalls.length > 0 && (
@@ -716,9 +1038,52 @@ export function AgentPanel({
                   >
                     <strong>确认{card.title}</strong>
                     <div className="agent-approval-chain">调用链：{card.chain.join(' → ')}</div>
-                    <div>对象：{card.subject}</div>
+                    <div>
+                      对象：{card.subject}
+                      {card.noteExtension ? '.' + card.noteExtension : ''}
+                    </div>
+                    {card.noteTarget &&
+                      (card.status === 'pending' ? (
+                        <label>
+                          保存到
+                          <Select
+                            style={{ width: '100%' }}
+                            showSearch
+                            optionFilterProp="label"
+                            aria-label="选择新笔记的知识空间和目录"
+                            disabled={submittingApprovals.has(card.token)}
+                            value={JSON.stringify(targets[card.token] ?? card.noteTarget)}
+                            options={noteOptions}
+                            onChange={(value) => {
+                              const chosen = noteOptions.find((o) => o.value === value);
+                              if (chosen)
+                                setTargets((prev) => ({ ...prev, [card.token]: chosen.target }));
+                            }}
+                          />
+                        </label>
+                      ) : (
+                        <div>
+                          保存到{' '}
+                          {spaces.find((s) => s.id === card.noteTarget?.spaceId)?.name ??
+                            '未绑定空间'}{' '}
+                          / {card.noteTarget.directory || '根目录'}
+                        </div>
+                      ))}
                     {card.system && <div>所属系统：{card.system}</div>}
-                    <pre className="agent-approval-preview">{card.inputPreview}</pre>
+                    {card.diffLines && card.diffLines.length > 0 ? (
+                      <div className="agent-diff-preview" role="region" aria-label="修订差异预览">
+                        {card.diffLines.map((line, lineIdx) => (
+                          <div key={lineIdx} className={`agent-diff-line ${line.kind}`}>
+                            <span className="agent-diff-sign" aria-hidden="true">
+                              {line.kind === 'add' ? '+' : line.kind === 'del' ? '-' : ' '}
+                            </span>
+                            <span className="agent-diff-text">{line.text || ' '}</span>
+                          </div>
+                        ))}
+                      </div>
+                    ) : (
+                      <pre className="agent-approval-preview">{card.inputPreview}</pre>
+                    )}
                     {card.status === 'pending' ? (
                       <div className="agent-card-actions">
                         <Button
@@ -739,11 +1104,50 @@ export function AgentPanel({
                         </Button>
                       </div>
                     ) : (
-                      <small>
-                        {card.status === 'approved'
-                          ? '已确认执行'
-                          : `已拒绝${card.error ? `：${card.error}` : ''}`}
-                      </small>
+                      <div className="agent-approval-resolved-bar">
+                        {card.status === 'approved' && card.error ? (
+                          <small className="error-text">执行失败：{card.error}</small>
+                        ) : (
+                          <small>
+                            {card.status === 'approved'
+                              ? card.undo?.status === 'undone'
+                                ? '已确认执行 · 已撤销此次修订'
+                                : '已确认执行'
+                              : `已拒绝${card.error ? `：${card.error}` : ''}`}
+                          </small>
+                        )}
+                        {card.status === 'approved' &&
+                          !card.error &&
+                          card.undo?.status === 'available' && (
+                            <Button
+                              size="small"
+                              disabled={submittingApprovals.has(card.token)}
+                              icon={<ArrowCounterClockwiseIcon size={13} />}
+                              onClick={async () => {
+                                if (!activeSession) return;
+                                setSubmittingApprovals((prev) => new Set(prev).add(card.token));
+                                setError('');
+                                try {
+                                  const updated = await window.desktop.agent.undoDocumentPatch(
+                                    activeSession.id,
+                                    card.token,
+                                  );
+                                  setActiveSession(updated);
+                                } catch (cause) {
+                                  setError(cleanIpcError(cause));
+                                } finally {
+                                  setSubmittingApprovals((prev) => {
+                                    const next = new Set(prev);
+                                    next.delete(card.token);
+                                    return next;
+                                  });
+                                }
+                              }}
+                            >
+                              撤销此次修订
+                            </Button>
+                          )}
+                      </div>
                     )}
                   </div>
                 ))}
@@ -775,8 +1179,59 @@ export function AgentPanel({
 
               {(msg.content || msg.status === 'streaming') && (
                 <div className="agent-msg-bubble">
-                  {msg.content ? renderSafeMarkdown(msg.content) : <span>正在思考…</span>}
+                  {msg.content ? (
+                    <AgentMarkdown
+                      text={msg.content}
+                      citations={msg.citations ?? []}
+                      onOpenCitation={(cit, section) => void handleOpenCitation(cit, section)}
+                      onError={setError}
+                    />
+                  ) : (
+                    <span>正在思考…</span>
+                  )}
                 </div>
+              )}
+
+              {msg.role === 'assistant' && msg.citations && msg.citations.length > 0 && (
+                <AgentSourcesDrawer
+                  citations={msg.citations}
+                  disabled={streaming || !enabledProviders.length}
+                  onOpenCitation={(cit, section) => void handleOpenCitation(cit, section)}
+                  canPatch={(cit) => {
+                    const doc = docById.get(cit.objectId);
+                    return (
+                      doc?.mediaKind === 'note' &&
+                      spaces.some((s) => s.id === doc.spaceId && s.accessMode === 'read-write') &&
+                      !isContextExcluded({ kind: 'document', id: doc.id, title: doc.title })
+                    );
+                  }}
+                  onProposePatch={(cit) => {
+                    const ctx: AgentPageContext = {
+                      kind: cit.kind,
+                      id: cit.objectId,
+                      title: cit.title,
+                    };
+                    setMountedContexts([ctx]);
+                    setScopeLocked(false);
+                    void submitMessage(
+                      `请结合刚才发现的问题，读取知识文档「${cit.title}」的对应章节，使用 host.documents.patch 提交一份受控局部修订建议（以行级 Diff 审批卡片交由我确认，不要修改其他无关内容或破坏本地图片）。`,
+                      { mounted: [ctx], locked: false },
+                    );
+                  }}
+                  onProposeCheckTask={(cit) => {
+                    const ctx: AgentPageContext = {
+                      kind: cit.kind,
+                      id: cit.objectId,
+                      title: cit.title,
+                    };
+                    setMountedContexts([ctx]);
+                    setScopeLocked(false);
+                    void submitMessage(
+                      `请围绕「${cit.title}」刚才提到的风险与待核实事项，使用 host.tasks.create 发起一条清晰的核查任务（含核查清单与关联上下文），以待确认卡片交由我确认。`,
+                      { mounted: [ctx], locked: false },
+                    );
+                  }}
+                />
               )}
 
               {msg.error && (
@@ -799,44 +1254,146 @@ export function AgentPanel({
       )}
 
       <footer className="agent-composer">
-        {visiblePageContext && attachContext && (
-          <div className="agent-context-pill" role="status">
-            <span>
-              当前页面：
-              {visiblePageContext.kind === 'system'
-                ? '系统'
-                : visiblePageContext.kind === 'document'
-                  ? '文档'
-                  : '任务'}{' '}
-              · {visiblePageContext.title}
-            </span>
-            <Button
-              type="text"
-              size="small"
-              aria-label="本次不附带当前页面对象"
-              icon={<XIcon size={13} />}
-              onClick={() => setAttachContext(false)}
-            />
+        {showMountPicker && (
+          <div className="agent-mount-picker" role="region" aria-label="选择挂载上下文">
+            <div className="agent-mount-picker-head">
+              <Input
+                size="small"
+                autoFocus
+                aria-label="搜索空间、目录、系统、知识文档或工作任务"
+                placeholder="搜索空间、目录、系统、文档或任务…"
+                value={mountQuery}
+                onChange={(e) => setMountQuery(e.target.value)}
+              />
+              <Button
+                type="text"
+                size="small"
+                aria-label="关闭挂载选择器"
+                icon={<XIcon size={14} />}
+                onClick={() => setShowMountPicker(false)}
+              />
+            </div>
+            <div className="agent-mount-picker-list" role="listbox" aria-multiselectable="true">
+              {!mountCandidates.length ? (
+                <small className="agent-composer-hint">无匹配的可挂载对象。</small>
+              ) : (
+                mountCandidates.map((item) => {
+                  const selected = safeMountedContexts.some(
+                    (c) => c.kind === item.kind && c.id === item.id,
+                  );
+                  const kindTag = scopeLabel(item.kind);
+                  return (
+                    <button
+                      key={`${item.kind}:${item.id}`}
+                      type="button"
+                      role="option"
+                      aria-selected={selected}
+                      className={`agent-mount-option ${selected ? 'selected' : ''}`}
+                      onClick={() => toggleMountedContext(item, true)}
+                    >
+                      <span className="agent-mount-kind">{kindTag}</span>
+                      <span className="agent-mount-title">{item.title}</span>
+                      {selected && <CheckIcon size={13} />}
+                    </button>
+                  );
+                })
+              )}
+            </div>
           </div>
         )}
-        {visiblePageContext && !attachContext && (
-          <Button
-            type="link"
-            size="small"
-            style={{ alignSelf: 'flex-start', padding: 0 }}
-            onClick={() => setAttachContext(true)}
-          >
-            + 附带当前页面背景（{visiblePageContext.title}）
-          </Button>
+
+        {safeMountedContexts.length > 0 ? (
+          <div className="agent-mounted-bar" role="status">
+            <div className="agent-mounted-pills">
+              {safeMountedContexts.map((c) => (
+                <span key={`${c.kind}:${c.id}`} className="agent-mounted-chip">
+                  <span>
+                    {scopeLabel(c.kind)} · {c.title}
+                  </span>
+                  <button
+                    type="button"
+                    aria-label={`移除挂载 ${c.title}`}
+                    onClick={() => toggleMountedContext(c)}
+                  >
+                    <XIcon size={11} />
+                  </button>
+                </span>
+              ))}
+            </div>
+            <Tooltip
+              title={
+                scopeLocked
+                  ? '已锁定：主进程强制仅在所选对象内检索和读取'
+                  : '优先聚焦：优先分析所选对象，必要时允许受控跨系统反查'
+              }
+            >
+              <Button
+                size="small"
+                type={scopeLocked ? 'primary' : 'default'}
+                aria-pressed={scopeLocked}
+                aria-label={scopeLocked ? '切换为优先聚焦' : '切换为仅限所选锁定'}
+                icon={scopeLocked ? <LockIcon size={13} /> : <LockOpenIcon size={13} />}
+                onClick={() => setScopeLocked((v) => !v)}
+              >
+                {scopeLocked ? '仅限所选' : '优先聚焦'}
+              </Button>
+            </Tooltip>
+          </div>
+        ) : (
+          <>
+            {visiblePageContext && attachContext && (
+              <div className="agent-context-pill" role="status">
+                <span>
+                  当前页面：
+                  {visiblePageContext.kind === 'system'
+                    ? '系统'
+                    : visiblePageContext.kind === 'document'
+                      ? '文档'
+                      : '任务'}{' '}
+                  · {visiblePageContext.title}
+                </span>
+                <Button
+                  type="text"
+                  size="small"
+                  aria-label="本次不附带当前页面对象"
+                  icon={<XIcon size={13} />}
+                  onClick={() => setAttachContext(false)}
+                />
+              </div>
+            )}
+            {visiblePageContext && !attachContext && (
+              <Button
+                type="link"
+                size="small"
+                style={{ alignSelf: 'flex-start', padding: 0 }}
+                onClick={() => setAttachContext(true)}
+              >
+                + 附带当前页面背景（{visiblePageContext.title}）
+              </Button>
+            )}
+          </>
         )}
 
         <Input.TextArea
           aria-label="输入给工作台 Agent 的消息"
           autoSize={{ minRows: 2, maxRows: 5 }}
-          placeholder="问技术文档、系统台账，或让 Agent 调用工具处理文本…"
+          placeholder="询问知识库或台账，输入 @ 选择范围…"
           value={input}
           disabled={streaming}
-          onChange={(e) => setInput(e.target.value)}
+          onChange={(e) => {
+            const val = e.target.value;
+            setInput(val);
+            const atMatch = /(?:^|\s)@([^\s@]{0,24})$/.exec(val);
+            if (atMatch) {
+              if (!showMountPicker) refreshWorkspaceSnapshot();
+              mountPickerFromAtRef.current = true;
+              setMountQuery(atMatch[1]);
+              setShowMountPicker(true);
+            } else if (mountPickerFromAtRef.current) {
+              mountPickerFromAtRef.current = false;
+              setShowMountPicker(false);
+            }
+          }}
           onKeyDown={(e) => {
             if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
               e.preventDefault();
@@ -845,7 +1402,29 @@ export function AgentPanel({
           }}
         />
         <div className="agent-composer-actions">
-          <span className="agent-composer-hint">Enter 发送 · Shift+Enter 换行 · Esc 收起</span>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+            <Tooltip title="手动挂载系统、文档或任务（@）">
+              <Button
+                size="small"
+                type={showMountPicker ? 'primary' : 'text'}
+                aria-label="挂载上下文对象"
+                aria-expanded={showMountPicker}
+                disabled={streaming}
+                icon={<AtIcon size={14} />}
+                onClick={() => {
+                  setMountQuery('');
+                  mountPickerFromAtRef.current = false;
+                  setShowMountPicker((v) => {
+                    if (!v) refreshWorkspaceSnapshot();
+                    return !v;
+                  });
+                }}
+              >
+                挂载
+              </Button>
+            </Tooltip>
+            <span className="agent-composer-hint">Enter 发送 · Shift+Enter 换行</span>
+          </div>
           <div style={{ display: 'flex', gap: 6 }}>
             {canContinue && (
               <Button size="small" type="default" onClick={() => void handleContinue()}>
@@ -889,7 +1468,7 @@ export function AgentPanel({
         >
           <p>
             即将使用云端模型服务「{consentPrompt.providerName}」。本会话中 Agent
-            读取的技术文档、台账非凭据详情与工具结果将发送给该服务（绝不包含受保护的密码、Token
+            读取的知识文档、台账非凭据详情与工具结果将发送给该服务（绝不包含受保护的密码、Token
             或私钥）。
           </p>
           <div className="modal-actions">
@@ -909,19 +1488,7 @@ export function AgentPanel({
                   setConsentPrompt(null);
                   await refreshStateAndSessions(false);
                   if (pendingText) {
-                    setInput('');
-                    setStreaming(true);
-                    try {
-                      const updated = await window.desktop.agent.sendMessage({
-                        sessionId: activeSession.id,
-                        content: pendingText,
-                        pageContext: attachContext ? visiblePageContext : null,
-                      });
-                      setActiveSession(updated);
-                      setSessions(await window.desktop.agent.listSessions(sessionQuery));
-                    } finally {
-                      setStreaming(false);
-                    }
+                    await submitMessage(pendingText, { skipConsentCheck: true });
                   }
                 } catch (cause) {
                   setError(cleanIpcError(cause));

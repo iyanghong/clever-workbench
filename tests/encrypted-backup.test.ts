@@ -4,8 +4,10 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { Store } from '../electron/store';
+import { knowledgeCounts } from '../electron/knowledge/validation';
 import { Vault } from '../electron/vault';
 import { Backups } from '../electron/backup';
+import { legacyDocument } from './fixtures/legacy-documents';
 import { emptyContent } from '../src/domain';
 let store: Store | undefined, vault: Vault | undefined;
 const password = 'fictional-backup-master-password';
@@ -117,14 +119,10 @@ test('秘密锁定时完整导出整体密文，密码预检覆盖正文草稿�
     ),
     '截图.png',
   );
-  const documentId = store.mutate({ type: 'document.create', context: { resourceId } }).createdId!;
-  store.mutate({
-    ...store.document(documentId),
-    type: 'document.edit',
-    title: 'private-document-title-3451',
-    markdown: `正文与图片\n\n![截图](${image.src})`,
+  legacyDocument(store, 'private-document-title-3451', `正文与图片\n\n![截图](${image.src})`, {
+    ...store.ledger.resolveContext({ resourceId }),
+    deleted: true,
   });
-  store.mutate({ type: 'document.delete', id: documentId });
   store.saveDraft({
     title: 'private-draft-title-9821',
     markdown: `![截图](${image.src})`,
@@ -285,6 +283,7 @@ test('即使外层认证成功，内外保护材料不一致也不能获得恢�
   const bytes = fs.readFileSync(database);
   const manifest = {
     format: 'clever-workbench',
+    knowledge: knowledgeCounts(store.db),
     version: 1,
     createdAt: new Date().toISOString(),
     tasks: 0,

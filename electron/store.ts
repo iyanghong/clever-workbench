@@ -34,10 +34,13 @@ import { migrateSystemLedger } from './ledger-migration';
 import { migrateTools, toolTables } from './marketplace/migration';
 import { agentTables, migrateAgent } from './agent/migration';
 
-export const schemaVersion = 15;
+import { migrateKnowledge, knowledgeTables } from './knowledge/schema';
+import { KnowledgeLibrary, type KnowledgeOptions } from './knowledge/library';
+export const schemaVersion = 17;
 export const schemaTables = [
   ...toolTables,
   ...agentTables,
+  ...knowledgeTables,
   'projects',
   'tasks',
   'preferences',
@@ -171,7 +174,11 @@ export class Store {
   db: DatabaseSync;
   generation: string;
   directory: string;
-  constructor(public root: string) {
+  knowledge!: KnowledgeLibrary;
+  constructor(
+    public root: string,
+    readonly knowledgeOptions: KnowledgeOptions = {},
+  ) {
     fs.mkdirSync(path.join(root, 'vaults'), { recursive: true });
     const pointer = path.join(root, 'CURRENT');
     this.generation = fs.existsSync(pointer)
@@ -208,9 +215,13 @@ export class Store {
     migrateLedgerDetails(db);
     migrateTools(db);
     migrateAgent(db);
+    migrateKnowledge(db);
     db.exec(`PRAGMA user_version=${schemaVersion}`);
     this.ledger = new Ledger(db);
-    this.documents = new Documents(db, this.ledger, (value) => this.validateDraft(value));
+    this.knowledge = new KnowledgeLibrary(db, this.directory, this.knowledgeOptions);
+    this.documents = new Documents(db, this.ledger, this.knowledge, (value) =>
+      this.validateDraft(value),
+    );
     return db;
   }
   get<T>(key: string, fallback: T): T {
@@ -281,6 +292,7 @@ export class Store {
           iconData: row.iconData ? String(row.iconData) : undefined,
         })),
       documents: this.documents.snapshot(),
+      knowledgeSpaces: this.knowledge.spaces.list(),
       tasks: this.db
         .prepare(
           'SELECT id,title,projectId,systemId,environmentId,resourceId,createdAt,startedAt,completedAt,deletedAt,history,dueAt,urgentAt FROM tasks',
@@ -314,7 +326,10 @@ export class Store {
     return this.documents.get(id);
   }
   globalSearch(query: string) {
-    return searchWorkspace(this.db, this.ledger, query);
+    return searchWorkspace(this.db, this.ledger, query, this.knowledge);
+  }
+  knowledgeMatches(query: string) {
+    return this.documents.searchMatches(query);
   }
   searchDocuments(query: string) {
     return this.documents.search(query);
@@ -361,7 +376,9 @@ export class Store {
       .map((r) => r.id as string);
   }
   mutate(command: Command): MutationResult {
-    if (!command || typeof command !== 'object') throw new Error('操作无效。');
+    if (!command || typeof command !== 'object' || typeof command.type !== 'string')
+      throw new Error('操作无效。');
+    const documentChange = command.type.startsWith('document.');
     let createdId: string | undefined;
     this.db.exec('BEGIN IMMEDIATE');
     try {
@@ -431,6 +448,7 @@ export class Store {
         }
         case 'document.create':
         case 'document.edit':
+        case 'document.properties':
         case 'document.delete':
         case 'document.restore':
         case 'document.purge': {
@@ -742,13 +760,16 @@ export class Store {
       }
       this.markChanged();
       this.db.exec('COMMIT');
+      this.knowledge.changes.commit();
+      if (documentChange) this.knowledge.schedule();
     } catch (error) {
-      this.db.exec('ROLLBACK');
+      if (documentChange) this.knowledge.rollback(error);
+      if (this.db.isTransaction) this.db.exec('ROLLBACK');
       throw error;
     }
     return { snapshot: this.snapshot(), createdId };
   }
-  importImage(input: Uint8Array, name: string): Asset {
+  importImage(input: Uint8Array, name: string, documentId?: string): Asset {
     if (!(input instanceof Uint8Array) || !input.length || input.length > 20 * 1024 * 1024)
       throw new Error('图片不能为空，单张不能超过 20 MB。');
     const b = Buffer.from(input);
@@ -761,11 +782,14 @@ export class Store {
     if (!ext) throw new Error('支持 PNG、JPEG、WebP 和 GIF 图片。');
     // shortcut: retain unreferenced files for editor undo; add explicit storage cleanup if needed.
     const filename = `${createHash('sha256').update(b).digest('hex')}.${ext}`;
+    if (documentId !== undefined)
+      return { src: this.knowledge.importImage(documentId, filename, b), name: text(name, 1000) };
     const target = path.join(this.directory, 'assets', filename);
     if (!fs.existsSync(target)) atomicWrite(target, b);
     return { src: `workbench-asset://image/${filename}`, name: text(name, 1000) };
   }
   close() {
-    this.db.close();
+    this.knowledge.close();
+    if (this.db.isOpen) this.db.close();
   }
 }

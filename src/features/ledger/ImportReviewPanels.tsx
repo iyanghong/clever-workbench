@@ -166,7 +166,7 @@ export function ImportSummary({
   rows: ImportCandidate[];
   targets: ImportTarget[];
   envLabel: EnvLabel;
-  edit: (id: string) => void;
+  edit: (row: ImportCandidate) => void;
   submit: () => void;
   working: boolean;
 }) {
@@ -197,7 +197,7 @@ export function ImportSummary({
                 </small>
               </div>
               <div>
-                <Tag>{actionLabel(r)}</Tag>
+                <Tag>{r.selected ? actionLabel(r) : '已跳过'}</Tag>
                 {r.selected && (t ? '「' + t.name + '」' : envLabel(r.environmentIds))}
                 {t &&
                   r.selected &&
@@ -220,10 +220,10 @@ export function ImportSummary({
               <Button
                 type="link"
                 disabled={working}
-                aria-label={'修改第 ' + (i + 1) + ' 条'}
-                onClick={() => edit(r.id)}
+                aria-label={r.selected ? `修改第 ${i + 1} 条` : `恢复第 ${i + 1} 条校对`}
+                onClick={() => edit(r)}
               >
-                修改
+                {r.selected ? '修改' : '恢复校对'}
               </Button>
             </article>
           );

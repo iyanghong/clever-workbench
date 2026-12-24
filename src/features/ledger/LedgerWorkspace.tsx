@@ -62,6 +62,7 @@ import { SystemExportDialog } from './SystemExportDialog';
 import { SystemActionsMenu } from './SystemActionsMenu';
 import { FavoriteButton } from '../home/FavoriteButton';
 import { AgentExclusionToggle } from '../agent/AgentExclusionToggle';
+import { SystemAgentMenu } from '../agent/AgentLauncher';
 import { SecretCopyButton } from '../vault/SecretCopyButton';
 import { secretLabels } from '../../vault-types';
 import {
@@ -297,6 +298,7 @@ export function LedgerWorkspace({ route, navigate, registerFlush, setContext }: 
           s.systems[0]?.id ??
           '';
         setSystemId(id);
+        if (route.section === 'knowledge-import' && id) setCapture('file-import');
         const saved = memory.current.views[id];
         setView({
           ...defaultView,
@@ -476,6 +478,13 @@ export function LedgerWorkspace({ route, navigate, registerFlush, setContext }: 
         <p>{error || '正在读取台账…'}</p>
       </main>
     );
+  const referencedDocs = new Set([
+    ...snapshot.services.filter((s) => s.systemId === systemId).flatMap((s) => s.documentIds ?? []),
+    ...snapshot.deploymentNodes
+      .filter((n) => snapshot.services.some((s) => s.id === n.serviceId && s.systemId === systemId))
+      .flatMap((n) => n.documentIds ?? []),
+    ...snapshot.operations.filter((o) => o.systemId === systemId).map((o) => o.documentId),
+  ]);
   const rows: Row[] = [
     ...snapshot.accessEntries.map((r) => ({
       id: r.id,
@@ -545,19 +554,27 @@ export function LedgerWorkspace({ route, navigate, registerFlush, setContext }: 
       extra: `${r.kind === 'backup' ? '备份策略' : '运行作业'} · ${stateName[r.status]}`,
     })),
     ...snapshot.documents
-      .filter((d) => d.deletedAt === null && d.systemId)
+      .filter((d) => d.deletedAt === null && (d.systemId || referencedDocs.has(d.id)))
       .map((r) => ({
         id: r.id,
         name: r.title || '未命名文档',
-        systemId: r.systemId!,
+        systemId: r.systemId ?? systemId!,
         environmentId: r.environmentId,
-        address: 'Markdown 文档',
-        notes: '',
+        address: [
+          r.extension?.toUpperCase() ?? 'Markdown',
+          r.missingAt ? '已失联' : r.systemId ? '系统文档' : '引用的通用文档',
+        ].join(' · '),
+        notes: [r.relativePath, ...(r.tags ?? [])].join(' '),
         kind: 'documents' as const,
         extra: new Date(r.updatedAt).toLocaleDateString(),
       })),
   ];
   function rowScope(row: Row) {
+    if (row.kind === 'documents')
+      return {
+        environmentIds: row.environmentId ? [row.environmentId] : [],
+        tags: snapshot!.documents.find((d) => d.id === row.id)?.tags ?? [],
+      };
     let kind: ScopeKind | undefined =
       row.kind === 'access'
         ? 'access'
@@ -798,6 +815,7 @@ export function LedgerWorkspace({ route, navigate, registerFlush, setContext }: 
               onExportGuidance={() => guidance.openLibrary('system-export')}
               onGuidance={() => guidance.openLibrary('systems')}
             />
+            <SystemAgentMenu systemId={systemId} name={system.name} />
             <AgentExclusionToggle kind="system" id={systemId} onError={setError} />
             <FavoriteButton
               item={{ kind: 'system', id: systemId }}

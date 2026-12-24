@@ -243,15 +243,17 @@ npm run marketplace:check -- /path/to/your/catalog
 
 | 主体动作 | 独立权限 | 参数与边界 |
 | --- | --- | --- |
-| `host.search.query` | `host:search:read` | `query`、可选 `limit`。只返回类型、ID、标题和上下文。 |
-| `host.tasks.list` | `host:tasks:read` | 可选 `keyword`、`systemId`、`status`（`open`、`completed`、`all`）、`limit`。返回未删除任务摘要。 |
-| `host.documents.list`、`host.documents.get`、`host.documents.outline`、`host.documents.read-section` | `host:documents:read` | 目录支持 `keyword`、`systemId`、`limit`；详情按 `id` 读取未删除文档 Markdown；大纲与分段动作供 Agent 按章节或行范围读取长文档（本地图片以 `[图片]` 占位）。 |
+| `host.search.query` | `host:search:read` | `query`、可选 `limit`。只返回类型、ID、标题和上下文；Agent 调用时受能力开关、敏感排除与锁定作用域约束。 |
+| `host.tasks.list`、`host.tasks.get` | `host:tasks:read` | `list` 按 `keyword`、`systemId`、`status`（`open`、`completed`、`all`）、`limit` 返回未删除任务摘要；`get` 按 `id` 读取未删除任务完整正文与标签（本地图片以 `[图片]` 占位）。 |
+| `host.documents.list`、`host.documents.get`、`host.documents.outline`、`host.documents.read-section` | `host:documents:read` | 外部工具只获取普通 Markdown 文档原有字段，不扩展到任意文件、目录或解析缓存。目录支持 `keyword`、`systemId`、`limit`。Agent 可另按 `spaceId`、`directory`、`tag`、`mediaKind`、`extension` 过滤，在已授权范围读取带标题、页码、工作表或幻灯片位置的分段。 |
 | `host.ledger.systems`、`host.ledger.system-summary` | `host:ledger:read` | 系统列表支持 `keyword`、`limit`。摘要按 `systemId` 仅返回系统结构与账号角色，不含连接详情与用户名，面向外部工具最小化投影。 |
-| `host.ledger.system-detail` | `host:ledger:detail` | 仅面向工作台 Agent（不在外部工具清单权限白名单内）：返回服务仓库、部署节点地址/端口/路径与字段、资源连接、访问入口地址、运维清单、文档引用及账号用途/用户名/备注/`secretKinds`，严禁暴露 Vault 明文凭据。 |
+| `host.ledger.system-detail`、`host.ledger.search-assets`、`host.documents.references` | `host:ledger:detail` | 仅面向工作台 Agent（不在外部工具清单权限白名单内）：`system-detail` 返回单系统完整非凭据详情；`search-assets` 按资源类型、地址/IP、端口或用户名跨未排除系统反查共享设施并标明来源系统；`documents.references` 反查文档被哪些服务、部署节点与运维记录引用。严禁暴露 Vault 明文凭据。 |
 | `host.guidance.list`、`host.guidance.get` | `host:guidance:read` | 只读查询随应用打包的内置功能操作指引目录与步骤详情。 |
-| `host.knowledge.search` | `host:knowledge:read` | 仅面向工作台 Agent（不在外部工具清单权限白名单内）：混合检索工作台技术文档、台账非凭据摘要、任务与操作指引，返回带命中片段与归属的融合结果；未启用向量时自动降级为关键词检索。 |
+| `host.knowledge.search` | `host:knowledge:read` | 仅面向工作台 Agent（不在外部工具清单权限白名单内）：结构感知分块 + 零 Token 上下文头的混合检索（支持单对象多段召回与可选 `/rerank` 重排，异常静默降级为改进版 RRF）；检索前和返回结果时校验能力、空间与目录授权、敏感排除和锁定作用域。未连接、失联或敏感待审文件不参与。 |
 | `host.ui.navigate` | `host:ui:navigate` | `module` 可为 `home`、`tools`、`tasks`、`documents`、`ledger`。后三者可指定 `objectId`。 |
-| `host.tasks.create`、`host.documents.create` | `host:tasks:write` 或 `host:documents:write` | `title` 必填，可附 `markdown` 与 `systemId`。用户核对完整调用链、归属和内容，确认后写入并返回 `{id}`。拒绝不写入。 |
+| `host.tasks.create`、`host.documents.create` | `host:tasks:write` 或 `host:documents:write` | 受 `hostWrite` 开关控制，`title` 必填，可附 `markdown` 与 `systemId`。用户核对完整调用链、归属和内容，确认后写入并返回 `{id}`。外部工具不能指定本机目录或扩展名。Agent 新建原生笔记可选授权的 `spaceId`、`directory` 与 `md` 或 `txt`，审批时由用户确认位置。拒绝不写入。 |
+| `host.documents.patch`、`host.ledger.link-document`、`host.tasks.append` | `host:documents:edit`、`host:ledger:edit` 或 `host:tasks:edit` | 受独立 `hostEdit` 开关控制并须对话内行级 Diff 逐次审批：`documents.patch` 仅支持可写 Markdown 或 TXT 笔记的局部替换、按节替换与文末追加，提交与撤销均校验 `updatedAt`、相对路径、磁盘修改时间和内容哈希，防止丢失本地图片；`ledger.link-document` 按 ADR 0013 关联本系统或通用文档；`tasks.append` 仅文末追加带时间进展，不改标题或状态。 |
+| `host.preferences.upsert` | `host:preferences:write` | 经对话内待确认卡片新增或更新一条透明的**Agent 工作偏好**常用约定条目（限分类、长度与 30 条上限，不存具体系统事实）。 |
 
 列表默认最多返回 30 条，`limit` 范围为 1 至 100。主体动作使用普通字段投影，不开放读取明文凭据的动作。用户自行写入普通正文或标题的敏感信息仍属于文档或任务内容。
 

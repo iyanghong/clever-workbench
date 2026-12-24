@@ -4,7 +4,6 @@ type GuidanceTarget = {
   module: string;
   section?: string;
   objectId?: string;
-  trash?: boolean;
   ledgerCategory?: import('../app/modules').Route['ledgerCategory'];
   label: string;
 };
@@ -31,10 +30,10 @@ const coreGuidanceTargets: Record<string, GuidanceTarget> = {
   'ledger-file-import': { module: 'ledger', label: '台账 → 文件导入' },
   'system-export': { module: 'ledger', label: '台账 → 系统资料导出' },
   tasks: { module: 'tasks', label: '工作任务' },
-  documents: { module: 'documents', label: '文档' },
+  documents: { module: 'documents', label: '知识库' },
   review: { module: 'review', label: '工作回顾' },
   trash: { module: 'trash', label: '回收站' },
-  'documents-trash': { module: 'documents', trash: true, label: '文档回收站' },
+  'settings-agent': { module: 'settings', section: 'agent', label: '设置 → 工作台 Agent' },
   'settings-appearance': { module: 'settings', section: 'appearance', label: '设置 → 外观' },
   'settings-vault': { module: 'settings', section: 'vault', label: '设置 → 秘密保护' },
   'settings-backup': { module: 'settings', section: 'backup', label: '设置 → 备份与迁移' },
@@ -77,7 +76,7 @@ const coreGuidancePlacements = [
   'documents',
   'review',
   'trash',
-  'documents-trash',
+  'settings-agent',
   'settings-appearance',
   'settings-vault',
   'settings-backup',

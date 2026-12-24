@@ -299,7 +299,7 @@ test('新增数据库与三类秘密原子保存，秘密写入失败可重试�
   expect(account).toMatchObject({ name: '只读', username: 'reader', resourceId: result.createdId });
 });
 
-test('应用和首节点整体保存，文档多处引用与原归属独立，删除和归属变化受保护', () => {
+test('应用和首节点整体保存，文档多处引用与原归属独立，删除和归属变化受保护', async () => {
   const { s, systemId, environmentId } = setup();
   const doc = s.mutate({ type: 'document.create' }).createdId!;
   const unrelated = s.mutate({ type: 'document.create' }).createdId!;
@@ -349,8 +349,8 @@ test('应用和首节点整体保存，文档多处引用与原归属独立，�
   expect(() => s.mutate({ type: 'document.delete', id: doc })).toThrow('引用');
   s.mutate({ type: 'node.delete', id: deployment.id });
   expect(s.document(doc).deletedAt).toBeNull();
-  s.mutate({ type: 'document.delete', id: doc });
-  expect(s.document(doc).deletedAt).not.toBeNull();
+  await s.knowledge.trash(doc, (filename) => fs.promises.unlink(filename));
+  expect(() => s.document(doc)).toThrow('文档不存在');
   s.db
     .prepare('INSERT INTO ledger_document_refs VALUES(?,?,?)')
     .run('service', 'missing', unrelated);

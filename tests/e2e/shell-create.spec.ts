@@ -27,9 +27,18 @@ test('快速新建直接展示两组九项，窄窗口可滚动并用键盘返�
     /新服务/,
   ]);
   await expect(dialog.getByRole('button')).toHaveCount(10);
-  const workBounds = await work.boundingBox();
-  const ledgerBounds = await ledger.boundingBox();
-  expect(workBounds!.y + workBounds!.height).toBeLessThanOrEqual(ledgerBounds!.y);
+  // Both bounds must come from the same frame of the opening animation.
+  const boundsByGroup = await work.or(ledger).evaluateAll((groups) =>
+    Object.fromEntries(
+      groups.map((group) => {
+        const { top, bottom, height } = group.getBoundingClientRect();
+        return [group.querySelector('h3')!.textContent, { top, bottom, height }];
+      }),
+    ),
+  );
+  expect(boundsByGroup['工作记录'].height).toBeGreaterThan(0);
+  expect(boundsByGroup['台账资料'].height).toBeGreaterThan(0);
+  expect(boundsByGroup['工作记录'].bottom).toBeLessThanOrEqual(boundsByGroup['台账资料'].top);
   await page.screenshot({
     animations: 'disabled',
     path: info.outputPath('create-groups-light.png'),
@@ -88,7 +97,7 @@ test('最小窗口中导航与全局入口完整可达，切换页面后位置�
     );
   const searchBounds = await search.boundingBox();
   const createBounds = await create.boundingBox();
-  for (const name of ['工作台', '工作任务', '文档', '设置']) {
+  for (const name of ['工作台', '工作任务', '知识库', '设置']) {
     const navigation = page.getByRole('menuitem', { name, exact: true });
     await expect(navigation).toBeInViewport({ ratio: 1 });
     await navigation.click();

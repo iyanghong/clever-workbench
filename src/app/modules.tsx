@@ -58,13 +58,15 @@ export type Route = {
   toolLaunch?: import('../marketplace-types').ActionInput;
   launchTicket?: string;
   section?: string;
+  heading?: string;
+  locator?: SearchHit['locator'];
+  spaceId?: string;
   system?: string;
   module: string;
   ledgerCategory?:
     'access' | 'accounts' | 'servers' | 'resources' | 'services' | 'operations' | 'documents';
   project?: string;
   objectId?: string;
-  trash?: boolean;
 };
 export type ModuleProps = {
   route: Route;
@@ -88,7 +90,6 @@ function TaskModule({ route, navigate, registerFlush, setContext }: ModuleProps)
   return (
     <TaskWorkspace
       setContext={setContext}
-      onOpenDocuments={(project, trash) => navigate({ module: 'documents', project, trash })}
       onOpenContext={(id) => navigate({ module: 'ledger', objectId: id })}
       initialView={route.module as TaskView}
       initialSystem={route.system}
@@ -205,7 +206,7 @@ export const modules: WorkbenchModule[] = [
   },
   {
     id: 'documents',
-    title: '文档',
+    title: '知识库',
     icon: NotePencilIcon,
     section: 'workspace',
     Page: DocumentsPage,
@@ -219,9 +220,10 @@ export const modules: WorkbenchModule[] = [
         description: '直接开始记录问题与方案',
         icon: NotePencilIcon,
         create: async (context) => {
-          const { projectId, ...owner } = context;
+          const { projectId, noteTarget, ...owner } = context;
           const result = await window.desktop.mutate({
             type: 'document.create',
+            ...noteTarget,
             context: owner,
             projectId,
           });
@@ -255,8 +257,8 @@ export const modules: WorkbenchModule[] = [
   { id: 'settings', title: '设置', icon: GearSixIcon, section: 'utility', Page: SettingsPage },
 ];
 
-export function routeForHit(hit: Pick<SearchHit, 'kind' | 'id'>): Route {
+export function routeForHit(hit: Pick<SearchHit, 'kind' | 'id' | 'locator'>): Route {
   const module = modules.find((item) => item.searchKinds?.includes(hit.kind));
   if (!module) throw new Error('此类对象尚未登记入口。');
-  return { module: module.id, objectId: hit.id };
+  return { module: module.id, objectId: hit.id, locator: hit.locator };
 }

@@ -51,7 +51,7 @@ test('归档项目能查看文档和完成任务，长期账号可编辑，重�
     await expect(page.locator('.project-manager .ant-table-tbody tr.ant-table-row')).toContainText(
       /阶段项目.*已归档/,
     );
-    await page.getByLabel('文档', { exact: true }).click();
+    await page.getByLabel('知识库', { exact: true }).click();
     await page.getByRole('button', { name: '文档 阶段复盘', exact: true }).click();
     await expect(page.getByRole('textbox', { name: '工作内容' })).toContainText('历史记录');
     await page.getByRole('menuitem', { name: '台账', exact: true }).click();
@@ -69,11 +69,10 @@ test('归档项目能查看文档和完成任务，长期账号可编辑，重�
     expect(state.projects[0].archivedAt).not.toBeNull();
     expect(state.accounts[0].username).toBe('ops');
     await page.getByRole('menuitem', { name: '回收站', exact: true }).click();
-    await page.getByRole('button', { name: '文档回收站', exact: true }).click();
-    await expect(page.getByRole('button', { name: '文档回收站', exact: true })).toHaveAttribute(
-      'aria-pressed',
-      'true',
-    );
+    await expect(page.getByRole('button', { name: '文档回收站' })).toHaveCount(0);
+    await page.getByRole('menuitem', { name: '知识库', exact: true }).click();
+    await page.getByRole('button', { name: '文档 阶段复盘', exact: true }).click();
+    await expect(page.getByRole('textbox', { name: '工作内容' })).toContainText('历史记录');
   } finally {
     await app.close();
     await fs.rm(directory, { recursive: true, force: true });

@@ -68,7 +68,7 @@ export async function expectGuidanceDestination(page: Page, guide: FeatureGuide)
     ledger: '台账',
     archive: '项目档案',
     tasks: '工作任务',
-    documents: '文档',
+    documents: '知识库',
     review: '工作回顾',
     trash: '回收站',
     settings: '设置',

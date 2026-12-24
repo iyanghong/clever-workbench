@@ -6,7 +6,15 @@ export const exportFormatLabels: Record<ExportFormat, string> = {
   docx: 'Word',
   pdf: 'PDF',
 };
+export type SystemExportIssue = {
+  id: string;
+  key: string;
+  title: string;
+  relativePath: string;
+  reason: string;
+};
 export type SystemExportOptions = {
+  skipUnavailable?: string[];
   systemId: string;
   formats: ExportFormat[];
   secretKinds: SecretKind[];

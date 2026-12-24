@@ -237,7 +237,7 @@ export function HomePage({ navigate, registerFlush, setContext }: ModuleProps) {
           <Col xs={24} md={8}>
             <Card>
               <Statistic
-                title="技术文档"
+                title="知识文档"
                 value={
                   snapshot?.documents.filter((document) => document.deletedAt === null).length ?? 0
                 }

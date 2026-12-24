@@ -8,6 +8,7 @@ import { Vault, validateVault } from '../electron/vault';
 import {
   embedProviderTexts,
   ModelProviderStore,
+  rerankProviderDocuments,
   streamProviderChat,
   type EmbedCompatibilityMode,
 } from '../electron/agent/providers';
@@ -29,10 +30,10 @@ function tempStore() {
   return { dir, store };
 }
 
-test('SQLite 升级至 v15 并保留默认保守 Agent 策略，高版本数据库明确拒绝', () => {
+test('SQLite 升级至 v17 并保留默认保守 Agent 策略，高版本数据库明确拒绝', () => {
   const { dir, store } = tempStore();
-  expect(schemaVersion).toBe(15);
-  expect(store.db.prepare('PRAGMA user_version').get()?.user_version).toBe(15);
+  expect(schemaVersion).toBe(17);
+  expect(store.db.prepare('PRAGMA user_version').get()?.user_version).toBe(17);
   const tables = store.db
     .prepare("SELECT name FROM sqlite_master WHERE type='table'")
     .all()
@@ -40,7 +41,7 @@ test('SQLite 升级至 v15 并保留默认保守 Agent 策略，高版本数据�
   expect(tables).toEqual(
     expect.arrayContaining(['model_providers', 'model_provider_secrets', 'agent_settings']),
   );
-  store.db.exec('PRAGMA user_version=16');
+  store.db.exec('PRAGMA user_version=18');
   store.close();
   expect(() => new Store(dir)).toThrow(/更新版本/);
 });
@@ -560,4 +561,239 @@ test('Embedding 支持火山方舟多模态端点自动回退、显式 /embeddin
     expect(msg).toContain('ModelNotFound');
     expect(msg).not.toContain('sk-super-secret-embed-key');
   }
+});
+
+test('rerankProviderDocuments 支持标准 /rerank 与 DashScope 格式、拒绝重定向并脱敏错误', async () => {
+  const seen: string[] = [];
+  const ranked = await rerankProviderDocuments(
+    {
+      baseUrl: 'https://api.siliconflow.cn/v1',
+      apiKey: 'sk-rerank-secret-key',
+      model: 'BAAI/bge-reranker-v2-m3',
+      query: 'MySQL 主从延迟',
+      documents: ['无关文本', '检查 Seconds_Behind_Master', 'Redis 哨兵切换'],
+      topN: 2,
+      signal: new AbortController().signal,
+    },
+    async (url, init) => {
+      seen.push(String(url));
+      expect(init?.redirect).toBe('error');
+      expect((init?.headers as Record<string, string>)?.Authorization).toBe(
+        'Bearer sk-rerank-secret-key',
+      );
+      return new Response(
+        JSON.stringify({
+          results: [
+            { index: 1, relevance_score: 0.96 },
+            { index: 2, relevance_score: 0.21 },
+          ],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    },
+  );
+  expect(seen).toEqual(['https://api.siliconflow.cn/v1/rerank']);
+  expect(ranked).toEqual([
+    { index: 1, score: 0.96 },
+    { index: 2, score: 0.21 },
+  ]);
+
+  // Unbounded logit scores outside [0, 1] are normalized cleanly into (0, 1) preserving rank
+  const logitRanked = await rerankProviderDocuments(
+    {
+      baseUrl: 'https://api.siliconflow.cn/v1',
+      apiKey: 'sk-rerank-secret-key',
+      model: 'bge-reranker-logit',
+      query: '延迟',
+      documents: ['低相关', '高相关'],
+      signal: new AbortController().signal,
+    },
+    async () =>
+      new Response(
+        JSON.stringify({
+          results: [
+            { index: 1, relevance_score: 4.5 },
+            { index: 0, relevance_score: -2.0 },
+          ],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      ),
+  );
+  expect(logitRanked[0].index).toBe(1);
+  expect(logitRanked[0].score).toBeGreaterThan(0.9);
+  expect(logitRanked[0].score).toBeLessThanOrEqual(1);
+  expect(logitRanked[1].score).toBeGreaterThanOrEqual(0);
+  expect(logitRanked[1].score).toBeLessThan(0.2);
+
+  // Vault rotate() & disableMaster() re-encrypt reranker-custom secret cleanly
+  const { store } = tempStore();
+  const keys = new Map<string, string>();
+  const vault = new Vault(store, () => {}, {
+    available: () => true,
+    encrypt(plain) {
+      const buf = Buffer.from(`sys:${plain}`, 'utf8');
+      keys.set(buf.toString('hex'), plain);
+      return buf;
+    },
+    decrypt(buf) {
+      const val = keys.get(buf.toString('hex'));
+      if (!val) throw new Error('missing');
+      return val;
+    },
+  });
+  await vault.initialize('rr-pass-1');
+  const sealed = vault.sealAgentSecret('reranker-custom', 'sk-rerank-vault-life');
+  store.db
+    .prepare(
+      'INSERT INTO agent_secrets(scope, value, updatedAt) VALUES(?,?,?) ON CONFLICT(scope) DO UPDATE SET value=excluded.value, updatedAt=excluded.updatedAt',
+    )
+    .run('reranker-custom', sealed, Date.now());
+  await vault.rotate('rr-pass-1', 'rr-pass-2');
+  await vault.unlock('rr-pass-2');
+  expect(vault.agentSecret('reranker-custom')).toBe('sk-rerank-vault-life');
+  await vault.disableMaster('rr-pass-2');
+  expect(vault.agentSecret('reranker-custom')).toBe('sk-rerank-vault-life');
+  expect(() => validateVault(store.db)).not.toThrow();
+
+  // Sanitized error scrubbing API key
+  await expect(
+    rerankProviderDocuments(
+      {
+        baseUrl: 'https://api.siliconflow.cn/v1/rerank',
+        apiKey: 'sk-rerank-secret-key',
+        model: 'bad-rerank',
+        query: 'q',
+        documents: ['a'],
+        signal: new AbortController().signal,
+      },
+      async () =>
+        new Response(
+          JSON.stringify({
+            error: { code: 'BadModel', message: 'invalid for sk-rerank-secret-key' },
+          }),
+          { status: 400, headers: { 'Content-Type': 'application/json' } },
+        ),
+    ),
+  ).rejects.toThrow(/HTTP 400.*BadModel(?!.*sk-rerank-secret-key)/);
+});
+
+test('Embedding 遇 HTTP 429 自动退避重试、共享冷却与限流提示脱敏，中止信号可即时取消等待', async () => {
+  // 1. Multimodal single-item mode recovers cleanly from transient HTTP 429, preserves order, and steps up adaptive rateGate
+  const attemptsByText = new Map<string, number>();
+  const rateGate = { nextAllowedAt: 0, cooldownUntil: 0, extraIntervalMs: 0 };
+  let active = 0;
+  let peakConcurrency = 0;
+  const vecs = await embedProviderTexts(
+    {
+      protocol: 'openai-compatible',
+      baseUrl: 'https://ark.cn-beijing.volces.com/api/v3/embeddings/multimodal',
+      apiKey: 'sk-ark-rate-secret',
+      model: 'doubao-embedding-vision',
+      texts: ['块A', '块B', '块C', '块D'],
+      signal: new AbortController().signal,
+      rateGate,
+      retryPolicy: {
+        maxRetries: 3,
+        baseDelayMs: 5,
+        maxDelayMs: 20,
+        singleConcurrency: 2,
+        minSingleIntervalMs: 1,
+      },
+    },
+    async (_url, init) => {
+      active++;
+      peakConcurrency = Math.max(peakConcurrency, active);
+      try {
+        const body = JSON.parse(String(init?.body ?? '{}'));
+        const text = String(body.input?.[0]?.text ?? '');
+        const count = (attemptsByText.get(text) ?? 0) + 1;
+        attemptsByText.set(text, count);
+        await new Promise((r) => setTimeout(r, 4));
+        if (text === '块B' && count <= 2) {
+          return new Response(
+            JSON.stringify({
+              error: {
+                code: 'AccountRateLimitExceeded',
+                message: 'Requests are too frequent',
+              },
+            }),
+            { status: 429, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+        const id = ['块A', '块B', '块C', '块D'].indexOf(text) + 1;
+        return new Response(JSON.stringify({ data: { embedding: [id, id * 2] } }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      } finally {
+        active--;
+      }
+    },
+  );
+  expect(peakConcurrency).toBeLessThanOrEqual(2);
+  expect(attemptsByText.get('块B')).toBe(3);
+  expect(rateGate.extraIntervalMs).toBeGreaterThan(0);
+  expect(vecs.map((v) => Array.from(v))).toEqual([
+    [1, 2],
+    [2, 4],
+    [3, 6],
+    [4, 8],
+  ]);
+
+  // 2. Exhausting retries on HTTP 429 reports a clear rate-limit error (NOT "检查 API Key") without leaking key
+  try {
+    await embedProviderTexts(
+      {
+        protocol: 'openai-compatible',
+        baseUrl: 'https://ark.cn-beijing.volces.com/api/v3/embeddings/multimodal',
+        apiKey: 'sk-ark-rate-secret',
+        model: 'doubao-embedding-vision',
+        texts: ['限流样本'],
+        signal: new AbortController().signal,
+        retryPolicy: { maxRetries: 1, baseDelayMs: 5, maxDelayMs: 10, minSingleIntervalMs: 0 },
+      },
+      async () =>
+        new Response(
+          JSON.stringify({
+            error: {
+              code: 'AccountRateLimitExceeded',
+              message: 'too frequent for sk-ark-rate-secret',
+            },
+          }),
+          { status: 429, headers: { 'Content-Type': 'application/json' } },
+        ),
+    );
+    throw new Error('expected 429 error');
+  } catch (err) {
+    const msg = String(err);
+    expect(msg).toContain('请求频率限制');
+    expect(msg).toContain('HTTP 429');
+    expect(msg).toContain('AccountRateLimitExceeded');
+    expect(msg).not.toContain('请检查接口地址');
+    expect(msg).not.toContain('sk-ark-rate-secret');
+  }
+
+  // 3. AbortSignal cancels 429 Retry-After sleep immediately without waiting for header duration
+  const ac = new AbortController();
+  const started = Date.now();
+  const pending = embedProviderTexts(
+    {
+      protocol: 'openai-compatible',
+      baseUrl: 'https://ark.cn-beijing.volces.com/api/v3/embeddings/multimodal',
+      apiKey: 'sk-ark-rate-secret',
+      model: 'doubao-embedding-vision',
+      texts: ['中止样本'],
+      signal: ac.signal,
+      retryPolicy: { maxRetries: 3, baseDelayMs: 5000, maxDelayMs: 10000, minSingleIntervalMs: 0 },
+    },
+    async () => {
+      setTimeout(() => ac.abort(), 15);
+      return new Response(
+        JSON.stringify({ error: { code: 'RateLimit', message: 'slow down' } }),
+        { status: 429, headers: { 'Content-Type': 'application/json', 'Retry-After': '30' } },
+      );
+    },
+  );
+  await expect(pending).rejects.toThrow(/中止|超时/);
+  expect(Date.now() - started).toBeLessThan(1000);
 });

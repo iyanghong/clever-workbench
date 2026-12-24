@@ -49,8 +49,8 @@ test('全站共享外观在深浅主题和最小窗口可操作，长内容与�
         });
       const id = (await api.mutate({ type: 'document.create' })).createdId!;
       await api.mutate({
+        ...(await api.document(id)),
         type: 'document.edit',
-        id,
         title: '生产环境发布检查与回滚步骤',
         projectId: null,
         systemId: null,
@@ -87,7 +87,7 @@ test('全站共享外观在深浅主题和最小窗口可操作，长内容与�
         ['工作台', '.home-content'],
         ['工作任务', '.task-page'],
         ['台账', '.ledger-workspace'],
-        ['文档', '.documents-layout'],
+        ['知识库', '.documents-layout'],
         ['工具', '.tools-content'],
         ['工作回顾', '.review'],
         ['项目档案', '.archive-page'],
@@ -102,14 +102,14 @@ test('全站共享外观在深浅主题和最小窗口可操作，长内容与�
           await page.getByRole('tab', { name: '备份与恢复', exact: true }).click();
           await expect(page.getByRole('switch', { name: '自动备份', exact: true })).toBeVisible();
         }
-        if (name === '文档') await expect(page.locator('.document-list-row')).toHaveCount(1);
+        if (name === '知识库') await expect(page.locator('.kb-tree .kb-file')).toHaveCount(1);
         if (name === '工作台') await expect(page.locator('.home-task')).toHaveCount(3);
         if (name === '台账')
           await expect(
             page.getByRole('button', { name: '新增访问入口', exact: true }),
           ).toBeVisible();
-        if (name === '文档') {
-          await page.locator('.document-list-row').click();
+        if (name === '知识库') {
+          await page.locator('.kb-tree .kb-file').click();
           await expect(page.getByLabel('文档标题', { exact: true })).toHaveValue(
             '生产环境发布检查与回滚步骤',
           );

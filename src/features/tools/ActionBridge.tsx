@@ -38,8 +38,13 @@ export function ActionBridge({ route, navigate }: Props) {
       }
       const current = routeRef.current;
       if (message.kind === 'refresh') {
-        if (current.module === message.module || current.module === 'home')
-          void navigate(current, false, () => routeRef.current === current);
+        if (current.module === message.module || current.module === 'home') {
+          const nextRoute =
+            current.module === message.module && message.objectId
+              ? { ...current, objectId: message.objectId }
+              : current;
+          void navigate(nextRoute, false, () => routeRef.current === current);
+        }
         return;
       }
       active.current = token;

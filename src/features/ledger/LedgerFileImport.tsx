@@ -11,7 +11,15 @@ import { Dialog } from '../../shared/Dialog';
 import { completeCandidateUrls, completeImportUrl } from '../../ledger-import-url';
 import { AnalysisModels } from '../settings/AnalysisModels';
 import { MatchPanel, MappingDialog, ImportSummary, actionLabel } from './ImportReviewPanels';
-import { importMatchScope, reviewMatches } from '../../ledger-import-matches';
+import {
+  importChanges,
+  importMatchScope,
+  importTargets,
+  isSkippedCandidate,
+  matchScore,
+  reviewMatches,
+  type ReviewMatch,
+} from '../../ledger-import-matches';
 import { environmentsOverlap } from '../../ledger-workspace-types';
 import type { ModelSettings } from '../../ledger-import-types';
 import { useVault } from '../vault/VaultProvider';
@@ -25,11 +33,13 @@ import {
   type LedgerImportKind,
   type LocalLedgerImportSnapshot,
 } from '../../ledger-import-types';
-import { importTargets, importChanges, matchScore } from '../../ledger-import-matches';
 import { importCandidateProblems } from '../../ledger-import-review';
 import './ledger-file-import.css';
 
 const api = () => window.desktop.localLedgerImport;
+const matchKey = (match: ReviewMatch) => `${match.origin}:${match.id}`;
+const matchEvidence = (match: ReviewMatch) =>
+  JSON.stringify([match.name, match.sharedAddress, match.reasons]);
 const resourceKinds = ['server', 'database', 'redis', 'other', 'access'];
 const newId = (parent: string) => `${parent}:${crypto.randomUUID()}`;
 const referenceValue = (value: ImportReference | null) =>
@@ -69,9 +79,10 @@ export function LedgerFileImport({
     [showMap, setShowMap] = useState(false),
     [mobileDetail, setMobileDetail] = useState(false);
   const manual = useRef(new Set<string>()),
-    decided = useRef(new Map<string, string>()),
+    decided = useRef(new Map<string, Map<string, string>>()),
     queue = useRef<HTMLDivElement>(null),
-    detail = useRef<HTMLDivElement>(null);
+    detail = useRef<HTMLDivElement>(null),
+    pageTitle = useRef<HTMLHeadingElement>(null);
   const newScopes = useRef(new Map<string, string[] | null>());
   const [finishedSkips, setFinishedSkips] = useState(0);
   const allPosition = useRef({ id: '', top: 0 });
@@ -108,8 +119,6 @@ export function LedgerFileImport({
   const inFlight = useRef<Promise<void> | null>(null);
   const lockRevision = useRef(0);
   const continueButton = useRef<HTMLButtonElement>(null);
-  const current = useRef({ state, working });
-  current.current = { state, working };
   const job = state?.job;
   const runtime = state?.runtime;
   const running = job?.phase === 'parsing' || job?.phase === 'analyzing';
@@ -117,6 +126,7 @@ export function LedgerFileImport({
   const setupDone = review || job?.phase === 'complete';
   const target = snapshot.systems.find((item) => item.id === systemId);
   const active = candidates.find((item) => item.id === selectedId);
+  const activeSkipped = !!active && isSkippedCandidate(active);
   const environments = snapshot.environments.filter((item) => item.systemId === systemId);
   const targets = useMemo(() => importTargets(snapshot, systemId), [snapshot, systemId]);
   const choices = active
@@ -146,17 +156,20 @@ export function LedgerFileImport({
       activeMatches.some((m) => m.origin === 'ledger' && m.id === t.id),
   );
   const strong = (r: ImportCandidate) => matches.get(r.id)?.some((m) => m.strong) ?? false;
-  const signature = (id: string) =>
-    JSON.stringify(
-      matches
-        .get(id)
-        ?.filter((m) => m.strong)
-        .map((m) => [m.origin, m.id, m.name, m.sharedAddress, m.reasons]),
+  const disposition = (r: ImportCandidate, found = matches.get(r.id) ?? []) =>
+    found.every(
+      (m) => !m.strong || decided.current.get(r.id)?.get(matchKey(m)) === matchEvidence(m),
     );
-  const disposition = (r: ImportCandidate) =>
-    !strong(r) || decided.current.get(r.id) === signature(r.id);
+  function acknowledgeMatches(id: string) {
+    decided.current.set(
+      id,
+      new Map(activeMatches.filter((m) => m.strong).map((m) => [matchKey(m), matchEvidence(m)])),
+    );
+  }
 
-  const problems = importCandidateProblems(snapshot, systemId, job?.kind ?? kind, candidates);
+  const validateRows = (rows: ImportCandidate[]) =>
+    importCandidateProblems(snapshot, systemId, job?.kind ?? kind, rows);
+  const problems = validateRows(candidates);
   const selected = candidates.filter((r) => r.selected);
   const checkedRow = (r: ImportCandidate) =>
     r.reviewed && !problems[r.id]?.length && disposition(r);
@@ -179,6 +192,8 @@ export function LedgerFileImport({
     setError('');
     detail.current?.scrollTo(0, 0);
   };
+  const focusReviewHeading = () =>
+    requestAnimationFrame(() => detail.current?.querySelector<HTMLElement>('h2, h3')?.focus());
   function filterRows(next: string) {
     if (next === tab) return;
     if (tab === 'all') allPosition.current = { id: selectedId, top: queue.current?.scrollTop ?? 0 };
@@ -198,15 +213,15 @@ export function LedgerFileImport({
     );
   }
   function confirmRow() {
-    if (!active) return;
-    if (!disposition(active)) {
+    if (!active || activeSkipped) return;
+    if (!active.selected || !disposition(active)) {
       setError('请先在比对对象下选择保留为新增、更新已有或跳过本条。');
       detail.current?.querySelector<HTMLElement>('.import-decisions button')?.focus();
       return;
     }
     const checked = { ...completeCandidateUrls(active), reviewed: true };
     const next = candidates.map((r) => (r.id === active.id ? checked : r));
-    const nextProblems = importCandidateProblems(snapshot, systemId, job?.kind ?? kind, next);
+    const nextProblems = validateRows(next);
     const issues = nextProblems[active.id];
     if (issues?.length) {
       setError(issues[0]);
@@ -229,22 +244,37 @@ export function LedgerFileImport({
       field?.scrollIntoView({ block: 'nearest' });
       return;
     }
+    advanceReview(next, active.id, nextProblems);
+  }
+  function advanceReview(
+    next: ImportCandidate[],
+    id: string,
+    nextProblems: Record<string, string[]>,
+    nextMatches = matches,
+  ) {
     setCandidates(next);
     setError('');
     const pending = next.filter(
-      (r) => !r.reviewed || nextProblems[r.id]?.length || !disposition(r),
+      (r) => !r.reviewed || nextProblems[r.id]?.length || !disposition(r, nextMatches.get(r.id)),
     );
     if (!pending.length) {
-      setSummary(true);
+      openSummary();
       return;
     }
-    const left = pending.filter((r) => tab !== 'duplicates' || strong(r));
+    const left = pending.filter(
+      (r) => tab !== 'duplicates' || nextMatches.get(r.id)?.some((m) => m.strong),
+    );
     if (!left.length) {
       setFilterDone(true);
-      return;
+    } else {
+      const i = next.findIndex((r) => r.id === id);
+      openRow((left.find((r) => next.indexOf(r) > i) ?? left[0]).id);
     }
-    const i = candidates.indexOf(active);
-    openRow((left.find((r) => next.indexOf(r) > i) ?? left[0]).id);
+    focusReviewHeading();
+  }
+  function openSummary() {
+    setSummary(true);
+    requestAnimationFrame(() => pageTitle.current?.focus());
   }
   async function refresh() {
     const next = await api().state();
@@ -300,7 +330,8 @@ export function LedgerFileImport({
     () =>
       registerFlush(async () => {
         if (inFlight.current) await inFlight.current;
-        const active = current.current.state?.job;
+        // The IPC commit may already be complete while React still shows the review.
+        const active = (await api().state()).job;
         if (active && !['parsing', 'analyzing', 'complete', 'cancelled'].includes(active.phase)) {
           setLeaving(true);
           throw new Error('文件导入尚未提交，请返回校对，或明确放弃本次内容。');
@@ -336,31 +367,31 @@ export function LedgerFileImport({
       setWorking(false);
     }
   }
-  function editRows(edit: (rows: ImportCandidate[]) => ImportCandidate[]) {
-    setCandidates((rows) => {
-      const next = edit(rows);
-      return next.map((r) => {
-        if (decided.current.has(r.id) || !r.advice) return r;
-        if (r.update && r.update.targetId === r.advice.targetId) {
-          const t = targets.find((t) => t.id === r.update!.targetId);
-          if (!environmentsOverlap(r.environmentIds, t?.environmentIds ?? null))
-            return { ...r, update: undefined, reviewed: false };
-        }
-        if (r.selected || r.advice.action !== 'skip') return r;
-        const stillMatches = reviewMatches(r, next, targets, snapshot).some(
-          (m) =>
-            m.strong &&
-            (m.origin === 'file' ? m.id === r.advice?.modelPeerId : m.id === r.advice?.targetId),
-        );
-        return stillMatches ? r : { ...r, selected: true, reviewed: false };
-      });
+  function reconcileAdvice(rows: ImportCandidate[]) {
+    return rows.map((r) => {
+      if (isSkippedCandidate(r) || decided.current.has(r.id) || !r.advice) return r;
+      if (r.update && r.update.targetId === r.advice.targetId) {
+        const t = targets.find((t) => t.id === r.update!.targetId);
+        if (!environmentsOverlap(r.environmentIds, t?.environmentIds ?? null))
+          return { ...r, update: undefined, reviewed: false };
+      }
+      if (r.selected || r.advice.action !== 'skip') return r;
+      const stillMatches = reviewMatches(r, rows, targets, snapshot).some(
+        (m) =>
+          m.strong &&
+          (m.origin === 'file' ? m.id === r.advice?.modelPeerId : m.id === r.advice?.targetId),
+      );
+      return stillMatches ? r : { ...r, selected: true, reviewed: false };
     });
   }
-  function change(patch: Partial<ImportCandidate>, id = active?.id, reviewed = false) {
+  function editRows(edit: (rows: ImportCandidate[]) => ImportCandidate[]) {
+    setCandidates((rows) => reconcileAdvice(edit(rows)));
+  }
+  function change(patch: Partial<ImportCandidate>, id = active?.id) {
     if (patch.addresses && error.startsWith('地址 ')) setError('');
     editRows((items) =>
       items.map((item) =>
-        item.id === id ? { ...item, ...patch, ...(reviewed ? {} : { reviewed: false }) } : item,
+        item.id === id && !isSkippedCandidate(item) ? { ...item, ...patch, reviewed: false } : item,
       ),
     );
   }
@@ -375,9 +406,9 @@ export function LedgerFileImport({
     );
   }
   function selectUpdate(targetId: string) {
-    if (!active) return;
+    if (!active || activeSkipped) return;
     const t = choices.find((x) => x.id === targetId);
-    decided.current.set(active.id, signature(active.id));
+    acknowledgeMatches(active.id);
     if (active.update?.targetId === targetId) {
       change({ selected: true });
       return;
@@ -406,9 +437,20 @@ export function LedgerFileImport({
     else onClose();
   }
   function chooseAction(v: string) {
-    if (!active) return;
-    decided.current.set(active.id, signature(active.id));
+    if (!active || activeSkipped) return;
     setError('');
+    if (v === 'skip') {
+      decided.current.delete(active.id);
+      for (const decisions of decided.current.values()) decisions.delete(`file:${active.id}`);
+      const next = reconcileAdvice(
+        candidates.map((r) => (r.id === active.id ? { ...r, selected: false, reviewed: true } : r)),
+      );
+      const nextMatches = new Map(
+        next.map((r) => [r.id, reviewMatches(r, next, targets, snapshot)]),
+      );
+      advanceReview(next, active.id, validateRows(next), nextMatches);
+      return;
+    }
     if (v === 'update') {
       const match = activeMatches.find(
         (m) => m.origin === 'ledger' && m.strong && m.kind === active.kind,
@@ -416,24 +458,26 @@ export function LedgerFileImport({
       selectUpdate(active.update?.targetId ?? suggestedTarget?.id ?? match?.id ?? '');
       return;
     }
-    change(
-      v === 'skip'
-        ? {
-            selected: false,
-            update: undefined,
-            environmentIds: active.update
-              ? (newScopes.current.get(active.id) ?? active.advice?.environmentIds ?? [])
-              : active.environmentIds,
-          }
-        : {
-            selected: true,
-            update: undefined,
-            confirmDuplicate: true,
-            environmentIds: active.update
-              ? (newScopes.current.get(active.id) ?? active.advice?.environmentIds ?? [])
-              : active.environmentIds,
-          },
+    acknowledgeMatches(active.id);
+    change({
+      selected: true,
+      update: undefined,
+      confirmDuplicate: true,
+      environmentIds: active.update
+        ? (newScopes.current.get(active.id) ?? active.advice?.environmentIds ?? [])
+        : active.environmentIds,
+    });
+  }
+  function restoreRow(id: string) {
+    editRows((rows) =>
+      rows.map((r) =>
+        r.id === id && isSkippedCandidate(r)
+          ? { ...r, selected: true, reviewed: false, confirmDuplicate: false }
+          : r,
+      ),
     );
+    openRow(id);
+    focusReviewHeading();
   }
   function submit() {
     if (!valid || inFlight.current || !job) return;
@@ -528,6 +572,7 @@ export function LedgerFileImport({
         {label}
         <Select
           aria-label={label}
+          disabled={activeSkipped}
           value={referenceValue(value)}
           options={options}
           showSearch
@@ -549,6 +594,7 @@ export function LedgerFileImport({
           密码来源
           <Select
             aria-label={`${label} 密码来源`}
+            disabled={activeSkipped}
             value={account.passwordRef ?? ''}
             options={[
               { value: '', label: '不使用来源密码' },
@@ -721,7 +767,7 @@ export function LedgerFileImport({
       <header className="import-page-title">
         <div>
           <small>技术台账 / {target?.name}</small>
-          <h1>
+          <h1 ref={pageTitle} tabIndex={-1}>
             {job?.phase === 'complete'
               ? '导入结果'
               : summary
@@ -1017,10 +1063,11 @@ export function LedgerFileImport({
               envLabel={envLabel}
               working={working}
               submit={submit}
-              edit={(id) => {
+              edit={(row) => {
                 setSummary(false);
                 setTab('all');
-                openRow(id);
+                if (isSkippedCandidate(row)) restoreRow(row.id);
+                else openRow(row.id);
               }}
             />
           )}
@@ -1095,6 +1142,8 @@ export function LedgerFileImport({
                     {visible.map((r) => {
                       const sm = (matches.get(r.id) ?? []).filter((m) => m.strong),
                         m = sm[0];
+                      const skipped = isSkippedCandidate(r),
+                        checked = checkedRow(r);
                       return (
                         <button
                           key={r.id}
@@ -1108,8 +1157,8 @@ export function LedgerFileImport({
                             <b>{r.name || '未命名'}</b>
                             <small>
                               {r.advice?.location} ·{' '}
-                              {envLabel(importMatchScope(r, candidates, targets))} ·{' '}
-                              {actionLabel(r)}
+                              {envLabel(importMatchScope(r, candidates, targets))}
+                              {!skipped && ` · ${r.selected ? actionLabel(r) : '建议跳过'}`}
                             </small>
                             {m && (
                               <em>
@@ -1121,8 +1170,12 @@ export function LedgerFileImport({
                               </em>
                             )}
                           </span>
-                          <Tag color={checkedRow(r) ? 'green' : m ? 'orange' : undefined}>
-                            {checkedRow(r) ? '已校对' : m ? '待处置' : '待核对'}
+                          <Tag
+                            color={
+                              checked && !skipped ? 'green' : m && !checked ? 'orange' : undefined
+                            }
+                          >
+                            {skipped ? '已跳过' : checked ? '已校对' : m ? '待处置' : '待核对'}
                           </Tag>
                         </button>
                       );
@@ -1142,7 +1195,7 @@ export function LedgerFileImport({
                   <div className="import-scroll" ref={detail}>
                     {filterDone ? (
                       <div>
-                        <h3>当前筛选已核对完</h3>
+                        <h3 tabIndex={-1}>当前筛选已核对完</h3>
                         <Button
                           onClick={() => {
                             setTab('all');
@@ -1153,23 +1206,27 @@ export function LedgerFileImport({
                         </Button>
                       </div>
                     ) : active ? (
-                      <fieldset disabled={working}>
+                      <fieldset disabled={working || activeSkipped}>
                         <small>
                           {ledgerImportKinds[active.kind]} · {active.advice?.location} ·{' '}
                           {active.advice?.section}
                         </small>
-                        <h2>{active.name || '未命名候选'}</h2>
-                        <MatchPanel
-                          row={active}
-                          matches={activeMatches}
-                          scope={importMatchScope(active, candidates, targets)}
-                          envLabel={envLabel}
-                          onTarget={(id) => {
-                            selectUpdate(id);
-                            setError('');
-                          }}
-                        />
-                        <div className="local-import-section">
+                        <h2 tabIndex={-1}>{active.name || '未命名候选'}</h2>
+                        {activeSkipped ? (
+                          <p role="status">本条已跳过。恢复校对后可继续编辑。</p>
+                        ) : (
+                          <MatchPanel
+                            row={active}
+                            matches={activeMatches}
+                            scope={importMatchScope(active, candidates, targets)}
+                            envLabel={envLabel}
+                            onTarget={(id) => {
+                              selectUpdate(id);
+                              setError('');
+                            }}
+                          />
+                        )}
+                        <div className="local-import-section" hidden={activeSkipped}>
                           <h3>如何处理本条</h3>
                           <div className="import-decisions">
                             {[
@@ -1181,9 +1238,9 @@ export function LedgerFileImport({
                                 key={v}
                                 disabled={v === 'update' && !choices.length}
                                 type={
+                                  active.selected &&
                                   disposition(active) &&
-                                  v ===
-                                    (!active.selected ? 'skip' : active.update ? 'update' : 'new')
+                                  v === (active.update ? 'update' : 'new')
                                     ? 'primary'
                                     : 'default'
                                 }
@@ -1193,6 +1250,7 @@ export function LedgerFileImport({
                               </Button>
                             ))}
                           </div>
+                          {!active.selected && !activeSkipped && <p>模型建议跳过，等待你处置。</p>}
                           {activeMatches.some((m) =>
                             m.origin === 'ledger'
                               ? active.advice?.existingIds.includes(m.id)
@@ -1290,6 +1348,7 @@ export function LedgerFileImport({
                           适用环境
                           <Select
                             aria-label="候选适用环境"
+                            disabled={activeSkipped}
                             mode="multiple"
                             placeholder="选择已有环境或系统通用"
                             value={
@@ -1326,7 +1385,7 @@ export function LedgerFileImport({
                               <Select
                                 aria-label="候选台账类型"
                                 value={active.kind}
-                                disabled={job.kind !== 'all'}
+                                disabled={activeSkipped || job.kind !== 'all'}
                                 options={Object.entries(ledgerImportKinds).map(
                                   ([value, label]) => ({
                                     value,
@@ -1399,6 +1458,7 @@ export function LedgerFileImport({
                                   运行方式
                                   <Select
                                     aria-label="候选运行方式"
+                                    disabled={activeSkipped}
                                     value={active.mode}
                                     options={[
                                       { value: 'fixed', label: '固定' },
@@ -1456,6 +1516,7 @@ export function LedgerFileImport({
                                   状态
                                   <Select
                                     aria-label="候选运行状态"
+                                    disabled={activeSkipped}
                                     value={active.status}
                                     options={[
                                       { value: 'unverified', label: '待确认' },
@@ -1501,7 +1562,7 @@ export function LedgerFileImport({
                                 标签
                                 <Select
                                   aria-label="候选标签"
-                                  disabled={!!active.update}
+                                  disabled={activeSkipped || !!active.update}
                                   mode="tags"
                                   value={active.tags}
                                   onChange={(tags) => change({ tags })}
@@ -1926,12 +1987,27 @@ export function LedgerFileImport({
                   </div>
                   {active && !filterDone && (
                     <footer className="local-import-footer">
-                      <small>逐条校对，最后统一保存</small>
-                      <Button type="primary" disabled={working} onClick={confirmRow}>
-                        {candidates.some((r) => r.id !== active.id && !r.reviewed)
-                          ? '确认本条并看下一条'
-                          : '确认并查看汇总'}
-                      </Button>
+                      {activeSkipped ? (
+                        <>
+                          <Button disabled={working} onClick={() => restoreRow(active.id)}>
+                            恢复校对
+                          </Button>
+                          {valid && (
+                            <Button type="primary" onClick={openSummary}>
+                              查看汇总
+                            </Button>
+                          )}
+                        </>
+                      ) : (
+                        <>
+                          <small>逐条校对，最后统一保存</small>
+                          <Button type="primary" disabled={working} onClick={confirmRow}>
+                            {candidates.some((r) => r.id !== active.id && !checkedRow(r))
+                              ? '确认本条并看下一条'
+                              : '确认并查看汇总'}
+                          </Button>
+                        </>
+                      )}
                     </footer>
                   )}
                 </section>

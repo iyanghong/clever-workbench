@@ -4350,3 +4350,26 @@ form[data-new-record] textarea {
   opacity: 0.75;
 }
 }
+
+.knowledge-recovery {
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:12px;
+  padding:7px 16px;
+  background:var(--panel);
+  color:var(--text);
+  border-bottom:1px solid var(--line);
+  overflow-wrap:anywhere;
+  font-size:13px;
+}
+.knowledge-recovery button {flex-shrink:0;}
+
+.export-file-issues {
+  max-height:40vh;
+  overflow:auto;
+  overflow-wrap:anywhere;
+  padding-left:20px;
+}
+.export-file-issues li {margin-bottom:10px;}
+.export-file-issues li div {color:var(--secondary);}

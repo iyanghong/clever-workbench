@@ -5,12 +5,19 @@ import type {
   ActionInput,
   ActionMessage,
 } from '../../src/marketplace-types';
+import type { AgentDiffLine } from '../../src/agent-types';
 import type { ActionContext, Caller } from './actions';
 
 type Prompt = Extract<ActionMessage, { kind: 'confirm' | 'navigate' }>;
 type Launch = { id: string; caller: Caller; input: ActionInput; expires: number };
 export type ConfirmDetails = Omit<Extract<Prompt, { kind: 'confirm' }>, 'token' | 'kind'> & {
   actionId?: string;
+  noteExtension?: string;
+  noteTarget?: import('../../src/knowledge-types').NoteTarget;
+  selectNoteTarget?: (
+    target: import('../../src/knowledge-types').NoteTarget,
+  ) => import('../../src/knowledge-types').NoteTarget;
+  diffLines?: AgentDiffLine[];
 };
 export type AgentUiHandler = {
   confirm(details: ConfirmDetails, ctx: ActionContext): Promise<void>;
@@ -28,9 +35,11 @@ export class ActionUI {
   private current?: { token: string; finish: (yes: boolean, error?: string) => void };
   private tickets = new Map<string, Launch>();
   private agentHandlers = new Map<string, AgentUiHandler>();
-  private changeListeners = new Set<(module: 'tasks' | 'documents') => void>();
+  private changeListeners = new Set<
+    (module: 'tasks' | 'documents' | 'ledger', objectId?: string) => void
+  >();
   constructor(private send: (message: ActionMessage) => void) {}
-  onChanged(listener: (module: 'tasks' | 'documents') => void) {
+  onChanged(listener: (module: 'tasks' | 'documents' | 'ledger', objectId?: string) => void) {
     this.changeListeners.add(listener);
     return () => this.changeListeners.delete(listener);
   }
@@ -115,12 +124,19 @@ export class ActionUI {
         ? ctx.suspendTimeout(() => agentHandler.confirm(details, ctx))
         : agentHandler.confirm(details, ctx);
     }
-    const { actionId: _omit, ...wire } = details;
+    const {
+      actionId: _omit,
+      diffLines: _omitDiff,
+      noteExtension: _ext,
+      noteTarget: _target,
+      selectNoteTarget: _select,
+      ...wire
+    } = details;
     return this.request({ kind: 'confirm', token: randomUUID(), ...wire }, ctx);
   }
-  changed(module: 'tasks' | 'documents') {
-    this.send({ kind: 'refresh', token: randomUUID(), module });
-    for (const listener of this.changeListeners) listener(module);
+  changed(module: 'tasks' | 'documents' | 'ledger', objectId?: string) {
+    this.send({ kind: 'refresh', token: randomUUID(), module, ...(objectId ? { objectId } : {}) });
+    for (const listener of this.changeListeners) listener(module, objectId);
   }
   async open(action: ActionDescriptor, input: ActionInput, ctx: ActionContext) {
     const destination: ActionDestination = { module: 'tools', objectId: action.providerId };

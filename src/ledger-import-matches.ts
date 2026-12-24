@@ -143,12 +143,17 @@ export type ReviewMatch = {
   sharedAddress?: string;
 };
 
+export function isSkippedCandidate(row: ImportCandidate) {
+  return !row.selected && row.reviewed;
+}
+
 export function reviewMatches(
   candidate: ImportCandidate,
   peers: ImportCandidate[],
   targets: ImportTarget[],
   snapshot: Snapshot,
 ): ReviewMatch[] {
+  if (isSkippedCandidate(candidate)) return [];
   const result: ReviewMatch[] = [];
   const scope = importMatchScope(candidate, peers, targets);
   const account = (row: ImportCandidate) =>
@@ -211,7 +216,9 @@ export function reviewMatches(
       sharedAddress: address,
     });
   }
-  for (const peer of peers) if (peer.id !== candidate.id) add(peer);
+  for (const peer of peers) {
+    if (peer.id !== candidate.id && !isSkippedCandidate(peer)) add(peer);
+  }
   for (const target of targets) add(target);
   return result;
 }

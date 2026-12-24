@@ -1,3 +1,4 @@
+import { KnowledgeRecovery } from './features/documents/KnowledgeRecovery';
 import { Avatar, Button, Layout, Menu } from 'antd';
 import { openDialogSelector } from './shared/modal-state';
 import { GuidanceProvider } from './features/guidance/Guidance';
@@ -12,9 +13,18 @@ import { GlobalSearch } from './features/search/GlobalSearch';
 import { VaultControl } from './features/vault/VaultProvider';
 import { modules, type Route } from './app/modules';
 import { UpdateBadge, useAppUpdate } from './features/settings/AppUpdate';
-import { AgentPanel } from './features/agent/AgentPanel';
+import { AgentPanel, type AgentPanelLaunchRequest } from './features/agent/AgentPanel';
+import { AgentLauncherProvider, type AgentLaunchOptions } from './features/agent/AgentLauncher';
+import { cleanIpcError } from './shared/ipc-error';
 
 export function App() {
+  useEffect(
+    () =>
+      window.desktop.knowledge.onRaster(async (req) =>
+        (await import('./features/documents/raster')).raster(req),
+      ),
+    [],
+  );
   useEffect(() => {
     void window.desktop
       .updateHealthReady()
@@ -28,6 +38,8 @@ export function App() {
   const [route, setRoute] = useState<Route>({ module: 'home' });
   const [collapsed, setCollapsed] = useState(false);
   const [agentOpen, setAgentOpen] = useState(false);
+  const [agentLaunch, setAgentLaunch] = useState<AgentPanelLaunchRequest | null>(null);
+  const agentLaunchSeq = useRef(0);
   const [error, setError] = useState('');
   const [dataVersion, setDataVersion] = useState(0);
   const [pageVersion, setPageVersion] = useState(0);
@@ -85,7 +97,7 @@ export function App() {
         updateContext({});
         setContextReady(false);
         setError('');
-        setNotice('恢复完成，资料与附件已就位。');
+        setNotice('恢复完成。知识空间原文件请单独同步并重新绑定。');
       }),
     [],
   );
@@ -162,6 +174,19 @@ export function App() {
       return false;
     }
   }, []);
+  const launchAgent = useCallback(async (options: AgentLaunchOptions) => {
+    const expected = generation.current;
+    try {
+      await save.current();
+    } catch (cause) {
+      setError(cleanIpcError(cause));
+      return;
+    }
+    if (expected !== generation.current) return;
+    agentLaunchSeq.current += 1;
+    setAgentLaunch({ ...options, id: agentLaunchSeq.current });
+    setAgentOpen(true);
+  }, []);
   const Page = selected.Page;
   const navigation = (section: 'workspace' | 'utility') => (
     <nav aria-label={section === 'workspace' ? '工作空间' : '辅助功能'}>
@@ -179,7 +204,7 @@ export function App() {
                 {
                   ledger: '技术台账',
                   tasks: '工作任务',
-                  documents: '技术文档',
+                  documents: '知识库',
                 } as Record<string, string>
               )[item.id] ?? item.title,
             'aria-label': item.accessibleName ?? item.title,
@@ -196,6 +221,7 @@ export function App() {
       generation={dataVersion}
       preparePrompt={prepareGuidancePrompt}
     >
+      <AgentLauncherProvider onLaunch={launchAgent} dataVersion={dataVersion}>
       <Layout className={`app-shell ${window.desktop.platform}`} inert={installing}>
         <Layout.Sider
           className="sidebar"
@@ -250,6 +276,7 @@ export function App() {
               flush={() => save.current()}
             />
           </GlobalSearch>
+          <KnowledgeRecovery key={'restore-'+dataVersion} navigate={navigate}/>
           <div className="workspace-body">
             <Suspense
               key={`${dataVersion}:${pageVersion}`}
@@ -271,11 +298,16 @@ export function App() {
               open={agentOpen}
               onClose={() => {
                 setAgentOpen(false);
-                document
+                requestAnimationFrame(()=>document
                   .querySelector<HTMLButtonElement>('button[aria-label="切换工作台 Agent"]')
-                  ?.focus();
+                  ?.focus({preventScroll:true}));
               }}
               pageContext={contextReady ? (context.pageObject ?? null) : null}
+              launchRequest={agentLaunch}
+              onLaunchHandled={(id) =>
+                setAgentLaunch((cur) => (cur?.id === id ? null : cur))
+              }
+              onNavigate={navigate}
               onOpenSettings={() => void navigate({ module: 'settings', section: 'agent' })}
             />
           </div>
@@ -308,6 +340,7 @@ export function App() {
           </div>
         )}
       </Layout>
+      </AgentLauncherProvider>
       <ActionBridge key={dataVersion} navigate={navigateChecked} route={route} />
       {installing && (
         <div

@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "kind": "feature",
   "id": "ledger-file-import",
-  "revision": 7,
+  "revision": 8,
   "title": "配置分析模型并校对文件导入",
   "platforms": [
     "darwin",
@@ -58,8 +58,8 @@
     {
       "id": "review-details",
       "title": "处理匹配与差异",
-      "action": "在当前行选择保留为新增、指定已有目标并勾选替换字段，或跳过，然后确认本条。",
-      "expectedResult": "确认后前往下一条待核对记录，处理完毕进入汇总。"
+      "action": "保留为新增或勾选已有台账的替换字段后，确认本条。点“跳过本条”立即完成该行校对。",
+      "expectedResult": "手动跳过的行退出查重，可在“全部”或汇总里恢复校对。模型建议跳过的行仍须处理。"
     },
     {
       "id": "commit",

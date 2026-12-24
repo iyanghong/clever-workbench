@@ -1,6 +1,7 @@
 import { build } from 'esbuild';
+import { writeKnowledgeNotices } from './knowledge-notices.mjs';
 import { execFileSync } from 'node:child_process';
-import { copyFile, mkdir, mkdtemp, readdir, rm } from 'node:fs/promises';
+import { cp, copyFile, mkdir, mkdtemp, readdir, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 // Copy raw documents; malformed or missing guidance must not become a build gate.
@@ -22,6 +23,34 @@ async function copyGuidance(relative = '') {
   }
 }
 await copyGuidance();
+const officePreview = await build({
+  metafile: true,
+  entryPoints: ['electron/knowledge/office-preview.ts'],
+  outfile: 'dist-electron/office-preview.js',
+  platform: 'browser',
+  bundle: true,
+  format: 'iife',
+  target: 'es2022',
+  minify: true,
+  supported: { 'inline-script': false },
+});
+const knowledgeWorker = await build({
+  metafile: true,
+  entryPoints: ['electron/knowledge/parse-worker.ts'],
+  outfile: 'dist-electron/knowledge-worker.cjs',
+  bundle: true,
+  platform: 'node',
+  format: 'cjs',
+  target: 'node24',
+});
+await writeKnowledgeNotices(officePreview, knowledgeWorker);
+for (const file of ['pdf.mjs', 'pdf.worker.mjs'])
+  await copyFile('node_modules/pdfjs-dist/build/' + file, 'dist-electron/' + file);
+for (const dir of ['cmaps', 'standard_fonts', 'wasm', 'iccs']) {
+  await cp('node_modules/pdfjs-dist/' + dir, 'dist-electron/pdf-assets/' + dir, {
+    recursive: true,
+  });
+}
 await build({
   entryPoints: ['electron/ledger-import-worker.ts'],
   outfile: 'dist-electron/ledger-import-worker.cjs',

@@ -1,3 +1,6 @@
+import { previewFrame, previewScheme } from './knowledge/preview-frame';
+import { rasterBridge } from './knowledge/raster';
+import { knowledgeResource, registerKnowledge } from './knowledge/ipc';
 import { collectLedgerCopy, prepareLedgerCopy } from './ledger-copy';
 import {
   app,
@@ -52,8 +55,9 @@ protocol.registerSchemesAsPrivileged([
   { scheme: exportScheme, privileges: { standard: true, secure: true } },
   {
     scheme: 'workbench-asset',
-    privileges: { standard: true, secure: true, supportFetchAPI: true },
+    privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true },
   },
+  { scheme: previewScheme, privileges: { standard: true, secure: true } },
 ]);
 if (process.env.CLEVER_WORKBENCH_DATA_DIR)
   app.setPath('userData', path.resolve(process.env.CLEVER_WORKBENCH_DATA_DIR));
@@ -87,6 +91,7 @@ let updateFrozen = false;
 const activeOperations = new Set<Promise<unknown>>();
 const updateReadChannels = new Set([
   'agent-state',
+  'agent-audit-local',
   'agent-sessions-list',
   'agent-session-get',
   'agent-turn-stop',
@@ -168,6 +173,7 @@ function secureHandler(channel: string, handler: (...args: any[]) => any) {
 }
 function writable(generation = store.generation) {
   if (updateFrozen) throw new Error('正在准备安装更新，请等待完成。');
+  if (store.knowledge.deleting) throw Error('正在将文档移入系统废纸篓。');
   if (restoring) throw new Error('正在恢复数据，请稍候。');
   if (rotatingProtection) throw new Error('正在变更凭据保护，请稍候。');
   if (generation !== store.generation) throw new Error('资料已切换，旧操作已取消。');
@@ -210,12 +216,12 @@ async function changeProtection(operation: () => Promise<void>) {
     rotatingProtection = false;
   }
 }
-function importLocalImage(bytes: Uint8Array, name: string) {
+function importLocalImage(bytes: Uint8Array, name: string, documentId?: string) {
   if (!(bytes instanceof Uint8Array) || !bytes.length || bytes.length > 20 * 1024 * 1024)
     throw new Error('单张图片应在 20 MB 以内。');
   if (nativeImage.createFromBuffer(Buffer.from(bytes)).isEmpty())
     throw new Error('图片内容损坏或格式不支持。');
-  return store.importImage(bytes, name);
+  return store.importImage(bytes, name, documentId);
 }
 function applyTheme() {
   const theme = store.settings().theme;
@@ -307,6 +313,13 @@ function createWindow() {
     if (details.isMainFrame && !details.isSameDocument) marketplace.reset();
   });
   window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  window.webContents.on('will-frame-navigate', (event) => {
+    if (
+      event.initiator?.url.startsWith(previewScheme + ':') ||
+      event.frame?.url.startsWith(previewScheme + ':')
+    )
+      event.preventDefault();
+  });
   window.webContents.on('will-navigate', (event) => event.preventDefault());
   window.webContents.on('will-attach-webview', (event) => event.preventDefault());
   window.webContents.on('did-finish-load', () => {
@@ -421,7 +434,12 @@ app
         message: '更新记录无法读取，在线更新暂不可用；本地工作空间仍可使用。',
       });
     }
-    store = new Store(path.join(app.getPath('userData'), 'data'));
+    store = new Store(path.join(app.getPath('userData'), 'data'), {
+      workerFile: path.join(__dirname, 'knowledge-worker.cjs'),
+      defaultSpace: process.env.CLEVER_WORKBENCH_DATA_DIR
+        ? undefined
+        : path.join(app.getPath('documents'), 'CleverWorkbench'),
+    });
     store.snapshot();
     updateHealth?.databaseReady();
     backups = new Backups(store, () => vault);
@@ -655,12 +673,16 @@ app
     );
     const guidanceDir = path.join(__dirname, 'guidance');
     agentService = new AgentService({
+      raster: rasterBridge(secureHandler, store, () => window!),
+      onProgress: (progress) =>
+        window?.webContents.send('knowledge-progress', store.generation, progress),
       store,
       vault,
       registry: marketplace.registry,
       broker: marketplace.broker,
       ui: marketplace.ui,
       hostActions: marketplace.hostActions,
+      flushRenderer,
       getGuidance: () => readBundledGuidance(guidanceDir).catch(() => null),
       sendFetch: (url, options) => net.fetch(url as string, options),
       onEvent: (event) => {
@@ -802,9 +824,48 @@ app
     powerMonitor.on('suspend', () => vault.lock());
     setInterval(() => vault.checkIdle(), 10_000).unref();
     applyTheme();
+    const startKnowledge = registerKnowledge(
+      secureHandler,
+      store,
+      agentService,
+      () => window!,
+      writable,
+      (purged) => {
+        if (purged) agentService?.onDocumentPurged(purged);
+        else agentService?.onWorkspaceMutated();
+        window?.webContents.send('knowledge-changed', store.generation);
+      },
+    );
+    secureHandler('knowledge-ledger', (id, systemId) => {
+      importWrite();
+      localImports!.chooseKnowledge(id, systemId);
+    });
+    protocol.handle(previewScheme, (request) => previewFrame(request, __dirname));
     protocol.handle('workbench-asset', (request) => {
       const url = new URL(request.url),
         filename = url.pathname.slice(1);
+      if (
+        url.hostname === 'pdfdata' &&
+        /^(?:cmaps|standard_fonts|wasm|iccs)\/[a-zA-Z0-9_.-]+\.(?:bcmap|pfb|ttf|wasm|icc)$/.test(
+          filename,
+        )
+      ) {
+        return net
+          .fetch(pathToFileURL(path.join(__dirname, 'pdf-assets', filename)).href)
+          .then(
+            (result) =>
+              new Response(result.body, {
+                status: result.status,
+                headers: {
+                  'Access-Control-Allow-Origin': '*',
+                  'Content-Type': 'application/octet-stream',
+                  'X-Content-Type-Options': 'nosniff',
+                },
+              }),
+          );
+      }
+      if (url.hostname === 'knowledge' || url.hostname === 'preview')
+        return knowledgeResource(store, url);
       if (url.hostname !== 'image' || !assetName.test(filename))
         return new Response('Not found', { status: 404 });
       return net.fetch(pathToFileURL(path.join(store.directory, 'assets', filename)).href);
@@ -892,6 +953,13 @@ app
       return store.snapshot();
     });
     secureHandler('snapshot', () => store.snapshot());
+    secureHandler('system-export-check', async (options) => {
+      const generation = store.generation;
+      writable(generation);
+      await flushRenderer();
+      writable(generation);
+      return systemExports.preflight(options);
+    });
     secureHandler('system-export', (options) => {
       writable();
       systemExports.validate(options);
@@ -938,24 +1006,31 @@ app
         command?.type === 'settings' && command.vaultIdleMinutes !== undefined;
       // Expire under the old policy before extending it, and enforce a shorter one immediately.
       if (changesLockTime) vault.checkIdle();
+      if (['document.delete', 'document.restore', 'document.purge'].includes(command?.type))
+        throw Error('请从知识库使用系统废纸篓。');
+      if (
+        command?.type === 'document.edit' &&
+        (!command.contentHash || !Number.isFinite(command.fileMtime))
+      )
+        throw Error('缺少文档版本，请重新打开笔记。');
       const result = store.mutate(command);
       if (changesLockTime) vault.checkIdle();
       applyTheme();
       if (command.type === 'settings')
         window?.webContents.send('settings-changed', result.snapshot.settings);
       else if (command.type === 'document.purge') agentService?.onDocumentPurged(command.id);
-      else agentService?.onWorkspaceMutated();
+      else agentService?.onWorkspaceMutated(command.type.startsWith('document.'));
       return result;
     });
     secureHandler('draft', (draft) => {
       writable();
       store.saveDraft(draft);
     });
-    secureHandler('import-image', (bytes, name) => {
+    secureHandler('import-image', (bytes, name, id) => {
       writable();
-      return importLocalImage(bytes, name);
+      return importLocalImage(bytes, name, id);
     });
-    secureHandler('choose-images', async () => {
+    secureHandler('choose-images', async (id) => {
       writable();
       const generation = store.generation;
       const selection = await dialog.showOpenDialog(window!, {
@@ -970,7 +1045,7 @@ app
           if (stat.size > 20 * 1024 * 1024) throw new Error('超过 20 MB');
           const bytes = await fs.readFile(file);
           writable(generation);
-          assets.push(importLocalImage(bytes, path.basename(file)));
+          assets.push(importLocalImage(bytes, path.basename(file), id));
         } catch (e) {
           errors.push(`${path.basename(file)}：${e instanceof Error ? e.message : String(e)}`);
         }
@@ -1032,12 +1107,12 @@ app
       writable();
       if (tools.busy || marketplace.busy)
         throw new Error('请先等待工具任务完成，再恢复工作台备份。');
-      if (agentService?.busy)
-        throw new Error('请先停止正在进行的 Agent 对话，再恢复工作台备份。');
+      if (agentService?.busy) throw new Error('请先停止正在进行的 Agent 对话，再恢复工作台备份。');
       restoring = true;
-      agentService?.abortAll('正在恢复工作台备份。');
-      await agentService?.index.whenIdle();
+      const previousLibrary = store.knowledge;
       try {
+        agentService?.abortAll('正在恢复工作台备份。');
+        await agentService?.index.whenIdle();
         const result = await backups.restore(token);
         marketplace.reset();
         agentService?.resetForGeneration();
@@ -1047,6 +1122,8 @@ app
         return result;
       } finally {
         restoring = false;
+        // A failed CURRENT switch also reopens the old database with a fresh library.
+        if (store.knowledge !== previousLibrary) startKnowledge();
         applyTheme();
         window?.webContents.send('settings-changed', store.settings());
         window?.webContents.send('vault-status', vault.status());

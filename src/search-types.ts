@@ -16,6 +16,7 @@ export type SearchHit = {
   title: string;
   context: string;
   summary: string;
+  locator?: import('./knowledge-types').KnowledgeLocator;
   url?: string;
   username?: string;
   secretKinds?: SecretKind[];

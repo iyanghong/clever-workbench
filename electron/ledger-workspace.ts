@@ -68,7 +68,8 @@ export class WorkspaceLedger {
   }
   private owned(table: string, id: string, systemId: string) {
     const item = this.get(table, id);
-    if (item.systemId !== systemId) throw new Error('关联对象必须属于同一系统。');
+    if (item.systemId !== systemId && !(table === 'documents' && item.systemId === null))
+      throw new Error('关联对象必须属于同一系统。');
     return item;
   }
   scopes(): LedgerScope[] {

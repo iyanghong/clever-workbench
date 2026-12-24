@@ -411,6 +411,7 @@ test('手动检查仅在设置中，新版按钮显示在品牌旁并保留下�
     await expect(badge).toHaveAttribute('aria-label', /50%/);
     await expect(page.locator('.brand-caption > span')).toHaveCount(1);
     await page.keyboard.press('Escape');
+    await expect(dialog).toHaveCount(0);
     await expect(badge).toBeFocused();
     const tooltip = page.getByRole('tooltip');
     await expect(tooltip).toBeHidden();
@@ -423,9 +424,10 @@ test('手动检查仅在设置中，新版按钮显示在品牌旁并保留下�
     await expect
       .poll(() => ring.evaluate((element) => element.getBoundingClientRect().width))
       .toBeGreaterThan(20);
-    await page
-      .locator('.brand')
-      .screenshot({ path: info.outputPath('update-entry-progress-hover-dark-narrow.png') });
+    await page.locator('.brand').screenshot({
+      path: info.outputPath('update-entry-progress-hover-dark-narrow.png'),
+      animations: 'disabled',
+    });
     await show({
       status: 'downloading',
       currentVersion,
@@ -436,7 +438,12 @@ test('手动检查仅在设置中，新版按钮显示在品牌旁并保留下�
     await expect(badge).toHaveText('');
     await expect(badge.locator('.update-badge-ring')).toHaveAttribute('style', /97%/);
     await expect(tooltip).toHaveText('97%');
-    await tooltip.screenshot({ path: info.outputPath('update-progress-hover.png') });
+    await expect(tooltip).toBeVisible();
+    await tooltip.screenshot({
+      path: info.outputPath('update-progress-hover.png'),
+      animations: 'disabled',
+    });
+    await expect(tooltip).toHaveText('97%');
     await page.emulateMedia({ reducedMotion: 'reduce' });
     await expect(ring).toHaveCSS('transition-duration', '0s');
     await expect(ring).toHaveCSS('transform', 'none');

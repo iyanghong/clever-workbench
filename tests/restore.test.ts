@@ -9,8 +9,10 @@ import type { Readable } from 'node:stream';
 import * as yazl from 'yazl';
 import { encryptArchive } from '../electron/encrypted-archive';
 import { Store } from '../electron/store';
+import { knowledgeCounts } from '../electron/knowledge/validation';
 import { Vault } from '../electron/vault';
 import { Backups } from '../electron/backup';
+import { legacyDocument } from './fixtures/legacy-documents';
 import { emptyContent } from '../src/domain';
 const password = 'fictional-portable-master-password';
 const roots: string[] = [],
@@ -110,13 +112,10 @@ async function fixture() {
     draft: { ...draft('排查缓存'), ...context, markdown: `![现场](${image.src})` },
   }).createdId!;
   store.mutate({ type: 'task.complete', id: taskId, complete: true });
-  const documentId = store.mutate({ type: 'document.create', context: { resourceId } }).createdId!;
-  store.mutate({
-    ...store.document(documentId),
-    type: 'document.edit',
-    markdown: `## 修复方案\n\n![现场](${image.src})`,
+  const documentId = legacyDocument(store, '历史方案', `## 修复方案\n\n![现场](${image.src})`, {
+    ...context,
+    deleted: true,
   });
-  store.mutate({ type: 'document.delete', id: documentId });
   store.saveDraft({
     ...draft('未提交工作'),
     ...context,
@@ -213,7 +212,8 @@ test(
     store.close();
     const reopened = open(store.root),
       again = new Backups(reopened);
-    reopened.mutate({ type: 'document.restore', id: source.document.id });
+    reopened.knowledge.migrate(directory(), 'export');
+    expect(reopened.document(source.document.id).markdown).toContain('./assets/');
     reopened.mutate({
       ...reopened.document(source.document.id),
       type: 'document.edit',
@@ -302,6 +302,7 @@ test('即使认证成功，缺失图片、非法锁定时间或不兼容的数�
       filename = path.join(temporary, `${invalid}.cwb`);
     const manifest = {
       format: 'clever-workbench',
+      knowledge: knowledgeCounts(source.store.db),
       version: 1,
       createdAt: new Date().toISOString(),
       tasks: 1,
