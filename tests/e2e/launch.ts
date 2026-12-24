@@ -43,6 +43,10 @@ export const electron = {
       ...(executablePath ? { executablePath } : {}),
       args,
     });
+    app.process().stderr?.on('data', (chunk) => {
+      const text = chunk.toString();
+      if (text.includes('[window-close]')) process.stderr.write(text);
+    });
     if (env.CWB_TEST_KEEP_VERSION_GUIDANCE !== '1') {
       try {
         const page = await app.firstWindow();

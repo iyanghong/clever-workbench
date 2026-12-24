@@ -88,6 +88,17 @@ function disableUpdates() {
 let installation: UpdateInstallation;
 let guidanceDevice: GuidanceDevice | undefined;
 let updateFrozen = false;
+let cleanedUpOnExit = false;
+function cleanupOnExit() {
+  if (cleanedUpOnExit) return;
+  cleanedUpOnExit = true;
+  agentService?.dispose();
+  marketplace?.reset();
+  localImports?.dispose();
+  updates?.stop();
+  vault?.lock();
+  store?.close();
+}
 const activeOperations = new Set<Promise<unknown>>();
 const updateReadChannels = new Set([
   'agent-state',
@@ -365,16 +376,21 @@ function createWindow() {
         localImports?.dispose();
         await tools.dispose();
         await guidanceDevice?.whenIdle();
-        // Finish stopping knowledge/index worker threads before app.quit() enters will-quit,
-        // avoiding macOS teardown hangs while a Worker is mid-bootstrap inside app.asar.
+        // Finish stopping knowledge/index worker threads before closing and quitting,
+        // avoiding macOS teardown hangs while a Worker or NSWindow is still tearing down.
         if (quitting || process.platform !== 'darwin') {
           await store?.knowledge.stopBackground();
           agentService?.abortAll('应用正在退出。');
           await agentService?.index.whenIdle();
+          allowClose = true;
+          if (window && !window.isDestroyed()) window.destroy();
+          cleanupOnExit();
+          app.quit();
+          setTimeout(() => app.exit(0), 1500).unref();
+        } else {
+          allowClose = true;
+          window?.close();
         }
-        allowClose = true;
-        if (quitting) app.quit();
-        else window?.close();
       } catch (e) {
         quitting = false;
         console.error('[window-close]', e instanceof Error ? e.message : String(e));
@@ -1268,10 +1284,5 @@ app.on('window-all-closed', () => {
   if (process.platform !== 'darwin') app.quit();
 });
 app.on('will-quit', () => {
-  agentService?.dispose();
-  marketplace?.reset();
-  localImports?.dispose();
-  updates?.stop();
-  vault?.lock();
-  store?.close();
+  cleanupOnExit();
 });
