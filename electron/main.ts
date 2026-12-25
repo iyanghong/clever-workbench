@@ -519,6 +519,56 @@ app
       });
       return selected.canceled ? null : (selected.filePaths[0] ?? null);
     });
+    secureHandler('tool-save-path', async (rawOptions) => {
+      if (!rawOptions || typeof rawOptions !== 'object') throw new Error('保存路径选项无效。');
+      const { title, defaultName, extensions } = rawOptions as {
+        title?: unknown;
+        defaultName?: unknown;
+        extensions?: unknown;
+      };
+      if (
+        typeof defaultName !== 'string' ||
+        !defaultName.trim() ||
+        defaultName.length > 160 ||
+        /[\\/:*?"<>|\x00-\x1f]/.test(defaultName) ||
+        defaultName === '.' ||
+        defaultName === '..'
+      )
+        throw new Error('默认文件名无效。');
+      const dialogTitle =
+        typeof title === 'string' && title.trim() && title.length <= 120
+          ? title.trim()
+          : '选择导出保存位置';
+      let filters: Electron.FileFilter[] | undefined;
+      if (extensions !== undefined) {
+        if (
+          !Array.isArray(extensions) ||
+          extensions.length > 8 ||
+          extensions.some((ext) => typeof ext !== 'string' || !/^[a-zA-Z0-9]{1,12}$/.test(ext))
+        )
+          throw new Error('导出文件扩展名无效。');
+        if (extensions.length)
+          filters = [
+            { name: dialogTitle, extensions },
+            { name: '所有文件', extensions: ['*'] },
+          ];
+      }
+      const selected = await dialog.showSaveDialog(window!, {
+        title: dialogTitle,
+        defaultPath: defaultName.trim(),
+        ...(filters ? { filters } : {}),
+      });
+      if (selected.canceled || !selected.filePath) return null;
+      const targetDir = await fs.realpath(path.dirname(selected.filePath));
+      for (const protectedRoot of [store.root, app.getPath('userData')]) {
+        const resolvedRoot = await fs.realpath(protectedRoot).catch(() => null);
+        if (!resolvedRoot) continue;
+        const rel = path.relative(resolvedRoot, targetDir);
+        if (!rel.startsWith(`..${path.sep}`) && rel !== '..' && !path.isAbsolute(rel))
+          throw new Error('不能导出到工作台资料目录内，请选择其他位置。');
+      }
+      return selected.filePath;
+    });
     secureHandler('tool-open-output', async (id) => {
       const output = tools.get(id).snapshot().output;
       if (!output) throw new Error('尚无已完成的输出。');

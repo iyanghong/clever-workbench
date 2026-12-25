@@ -1,7 +1,8 @@
 import { markNewRecordChanged } from '../../../src/shared/new-record';
-import { Button, Checkbox, Input, Select, Card, Table } from 'antd';
+import { Button, Checkbox, Input, Select, Card, Segmented } from 'antd';
 import { useState } from 'react';
 import { PageHeading } from '../../../src/shared/WorkspaceUI';
+import { DiffViewer, type DiffViewMode } from '../../../src/shared/DiffViewer';
 import { compareConfigurations, type DiffMode, type DiffResult } from '../logic';
 import type { ToolPageProps } from '../../../src/tool-types';
 import type { Launch } from '../actions';
@@ -13,6 +14,7 @@ export default function ConfigDiffPage({ launch }: ToolPageProps) {
     [mode, setMode] = useState<DiffMode>(initial.mode ?? 'text'),
     [ignoreWhitespace, setIgnoreWhitespace] = useState(initial.ignoreWhitespace ?? false),
     [showSame, setShowSame] = useState(false),
+    [viewMode, setViewMode] = useState<DiffViewMode>('unified'),
     [result, setResult] = useState<DiffResult | null>(null),
     [error, setError] = useState('');
   const change = (action: () => void) => {
@@ -34,7 +36,7 @@ export default function ConfigDiffPage({ launch }: ToolPageProps) {
       <PageHeading
         eyebrow="本地工具"
         title="配置对比"
-        description="对比文本、JSON 或 .env；结构化模式会忽略键顺序、注释和空行。"
+        description="对比文本、JSON 或 .env；结构化模式会忽略键顺序、注释和空行，支持统一与双栏差异视图。"
       />
       <div className="utility-toolbar">
         <label>
@@ -119,30 +121,33 @@ export default function ConfigDiffPage({ launch }: ToolPageProps) {
                 ? `新增 ${result.added} 行，删除 ${result.removed} 行，相同 ${result.same} 行`
                 : '两侧配置一致'}
             </strong>
-            <Checkbox
-              className="utility-check"
-              checked={showSame}
-              onChange={(event) => setShowSame(event.target.checked)}
-            >
-              显示相同行
-            </Checkbox>
+            <div className="utility-actions">
+              <Segmented
+                size="small"
+                aria-label="差异视图"
+                value={viewMode}
+                onChange={(value) => setViewMode(value as DiffViewMode)}
+                options={[
+                  { label: '统一视图', value: 'unified' },
+                  { label: '左右分栏', value: 'split' },
+                ]}
+              />
+              <Checkbox
+                className="utility-check"
+                checked={showSame}
+                onChange={(event) => setShowSame(event.target.checked)}
+              >
+                显示全部相同行
+              </Checkbox>
+            </div>
           </div>
-          <div className="utility-table-wrap">
-            <Table
-              className="diff-table"
-              dataSource={result.rows.filter((row) => showSame || row.type !== 'same')}
-              rowKey={(_row, index) => String(index)}
-              rowClassName={(row) => `diff-${row.type}`}
-              pagination={false}
-              size="small"
-              scroll={{ y: 470 }}
-              columns={[
-                { title: '原行', dataIndex: 'left', width: 65 },
-                { title: '新行', dataIndex: 'right', width: 65 },
-                { title: '内容', dataIndex: 'text', render: (text) => <code>{text || ' '}</code> },
-              ]}
-            />
-          </div>
+          <DiffViewer
+            rows={result.rows}
+            viewMode={viewMode}
+            showAll={showSame}
+            emptyMessage="两侧配置一致，无差异。"
+            maxHeight={470}
+          />
         </section>
       )}
     </div>

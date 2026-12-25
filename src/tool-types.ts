@@ -15,9 +15,15 @@ export type ToolProgress = {
   total: number | null;
   filename?: string;
 };
+export type ToolSavePathOptions = {
+  title?: string;
+  defaultName: string;
+  extensions?: string[];
+};
 export interface ToolsAPI {
   state<K extends ToolBackendId>(id: K): Promise<ToolStates[K]>;
   command<K extends ToolBackendId>(id: K, command: ToolCommands[K]): Promise<ToolStates[K]>;
   choosePath(kind: 'file' | 'directory' | 'output'): Promise<string | null>;
+  chooseSavePath(options: ToolSavePathOptions): Promise<string | null>;
   openOutput(id: ToolBackendId): Promise<void>;
 }

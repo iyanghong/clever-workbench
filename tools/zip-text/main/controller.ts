@@ -19,7 +19,7 @@ import { collectionStatus } from './clipboard-parts';
 import { runToolWorker } from '../../../electron/tools/runner';
 import type { ZipWork } from './worker';
 import { validateZipSettings } from './zip-validation';
-import { previewRestoreOutput } from './zip-archive';
+import { previewExportOutput, previewRestoreOutput } from './zip-archive';
 
 export class Controller {
   private temporary: string | null = null;
@@ -217,6 +217,21 @@ export class Controller {
         restoreOutputPreview,
       }));
     }
+    if (command.type === 'git.export.previewOutput') {
+      if (
+        typeof command.source !== 'string' ||
+        typeof command.outputDir !== 'string' ||
+        command.source.length > 32768 ||
+        command.outputDir.length > 32768 ||
+        command.source.includes('\0') ||
+        command.outputDir.includes('\0')
+      )
+        throw new Error('请选择有效的本地路径。');
+      return previewExportOutput(command.source, command.outputDir).then((exportOutputPreview) => ({
+        ...this.snapshot(),
+        exportOutputPreview,
+      }));
+    }
     if (command.type === 'git.commits.view') {
       if (this.busy && this.state.operation !== 'git.preview')
         throw new Error('当前工具仍在处理，请完成后再操作。');
@@ -350,6 +365,29 @@ export class Controller {
           () => ({ type: 'preview', source: command.source, commits: selection }),
           (result) => {
             this.state.preview = result;
+          },
+        );
+        break;
+      }
+      case 'git.export': {
+        validateZipSettings(command.settings);
+        source(command.settings.source);
+        const selection = commits(command.commits),
+          current = this.state.preview;
+        if (
+          !current ||
+          current.source !== command.settings.source ||
+          JSON.stringify(current.commits) !== JSON.stringify(selection) ||
+          !current.available.length
+        )
+          throw new Error('请先预览当前选择，并确认存在可导出文件。');
+        this.save(command.settings);
+        this.state.output = '';
+        this.start<string>(
+          command.type,
+          () => ({ type: 'export', settings: command.settings, preview: current }),
+          (output) => {
+            this.state.output = output;
           },
         );
         break;

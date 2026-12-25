@@ -56,8 +56,13 @@
   margin: 0 0 var(--space-5);
   min-width: 0;
 }
-.tool-field > label {
+.tool-field > label,
+.tool-field-label {
   font-weight: 600;
+}
+.tool-output-mode .segmented {
+  width: fit-content;
+  max-width: 100%;
 }
 .tool-field :is(input:not([type='checkbox']), select) {
   width: 100%;

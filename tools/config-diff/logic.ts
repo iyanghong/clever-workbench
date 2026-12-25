@@ -1,16 +1,9 @@
+import { diffLines, type DiffResult, type DiffRow } from '../../src/shared/text-diff.ts';
+
 export type DiffMode = 'text' | 'json' | 'env';
-export type DiffRow = {
-  type: 'same' | 'added' | 'removed';
-  left: number | null;
-  right: number | null;
-  text: string;
-};
-export type DiffResult = {
-  rows: DiffRow[];
-  added: number;
-  removed: number;
-  same: number;
-};
+export type { DiffResult, DiffRow };
+
+export const MAX_CONFIG_DIFF_LINES = 50_000;
 
 function stableJson(value: unknown): string {
   if (Array.isArray(value)) return `[\n${value.map((item) => stableJson(item)).join(',\n')}\n]`;
@@ -60,35 +53,7 @@ export function compareConfigurations(
 ): DiffResult {
   const left = lines(leftInput, mode, ignoreWhitespace);
   const right = lines(rightInput, mode, ignoreWhitespace);
-  if (left.length > 1500 || right.length > 1500)
-    throw new Error('单次最多对比 1500 行，请先缩小配置范围。');
-  const width = right.length + 1;
-  const lcs = new Uint32Array((left.length + 1) * width);
-  for (let i = left.length - 1; i >= 0; i--)
-    for (let j = right.length - 1; j >= 0; j--)
-      lcs[i * width + j] =
-        left[i] === right[j]
-          ? lcs[(i + 1) * width + j + 1] + 1
-          : Math.max(lcs[(i + 1) * width + j], lcs[i * width + j + 1]);
-  const rows: DiffRow[] = [];
-  let i = 0,
-    j = 0;
-  while (i < left.length || j < right.length) {
-    if (i < left.length && j < right.length && left[i] === right[j]) {
-      rows.push({ type: 'same', left: ++i, right: ++j, text: left[i - 1] });
-    } else if (
-      j < right.length &&
-      (i === left.length || lcs[i * width + j + 1] >= lcs[(i + 1) * width + j])
-    ) {
-      rows.push({ type: 'added', left: null, right: ++j, text: right[j - 1] });
-    } else {
-      rows.push({ type: 'removed', left: ++i, right: null, text: left[i - 1] });
-    }
-  }
-  return {
-    rows,
-    added: rows.filter((row) => row.type === 'added').length,
-    removed: rows.filter((row) => row.type === 'removed').length,
-    same: rows.filter((row) => row.type === 'same').length,
-  };
+  if (left.length > MAX_CONFIG_DIFF_LINES || right.length > MAX_CONFIG_DIFF_LINES)
+    throw new Error(`单次最多对比 ${MAX_CONFIG_DIFF_LINES} 行，请先缩小配置范围。`);
+  return diffLines(left, right);
 }

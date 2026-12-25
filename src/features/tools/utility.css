@@ -122,10 +122,121 @@
   white-space: pre-wrap;
 }
 .diff-added {
-  background: color-mix(in srgb, var(--accent) 9%, transparent);
+  background: color-mix(in srgb, var(--success, var(--accent)) 11%, transparent);
 }
 .diff-removed {
-  background: color-mix(in srgb, var(--danger) 9%, transparent);
+  background: color-mix(in srgb, var(--danger) 11%, transparent);
+}
+.diff-empty {
+  background: color-mix(in srgb, var(--line) 24%, transparent);
+}
+.cwb-diff-wrap {
+  overflow: auto;
+  border: var(--border);
+  border-radius: var(--radius-control);
+  background: var(--panel);
+}
+.cwb-diff-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-family: var(--font-mono);
+  font-size: var(--font-small);
+  line-height: 1.55;
+  table-layout: fixed;
+}
+.cwb-diff-table th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  padding: var(--space-1) var(--space-2);
+  border-bottom: var(--border);
+  background: var(--panel);
+  color: var(--secondary);
+  font-family: var(--font-sans, inherit);
+  font-weight: 500;
+  text-align: left;
+}
+.cwb-diff-table td {
+  padding: 1px var(--space-2);
+  border-bottom: 1px solid color-mix(in srgb, var(--line) 45%, transparent);
+  vertical-align: top;
+}
+.cwb-diff-num {
+  width: 54px;
+  color: var(--muted, var(--secondary));
+  text-align: right;
+  user-select: none;
+}
+.cwb-diff-sign {
+  width: 22px;
+  padding-inline: 2px !important;
+  color: var(--secondary);
+  text-align: center;
+  user-select: none;
+}
+.diff-added > .cwb-diff-sign {
+  color: var(--success, var(--accent));
+  font-weight: 600;
+}
+.diff-removed > .cwb-diff-sign {
+  color: var(--danger);
+  font-weight: 600;
+}
+.cwb-diff-code code {
+  display: block;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  font-family: var(--font-mono);
+}
+.cwb-diff-inline-add {
+  padding: 0 1px;
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--success, var(--accent)) 28%, transparent);
+  color: inherit;
+}
+.cwb-diff-inline-del {
+  padding: 0 1px;
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--danger) 28%, transparent);
+  color: inherit;
+}
+.cwb-diff-hunk-row td {
+  padding: var(--space-1) var(--space-3);
+  background: color-mix(in srgb, var(--accent) 8%, var(--panel));
+  color: var(--secondary);
+  font-size: var(--font-small);
+}
+.cwb-diff-collapsed td {
+  padding: 0;
+  background: color-mix(in srgb, var(--line) 18%, var(--panel));
+  text-align: center;
+}
+.cwb-diff-expand-btn {
+  width: 100%;
+  padding: 4px var(--space-3);
+  border: 0;
+  background: transparent;
+  color: var(--accent);
+  font-size: var(--font-small);
+  cursor: pointer;
+}
+.cwb-diff-expand-btn:hover {
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+}
+.cwb-diff-split-head {
+  width: calc(50% - 54px);
+}
+.cwb-diff-split-divider {
+  border-left: var(--border);
+}
+.cwb-diff-empty {
+  margin: 0;
+  padding: var(--space-5);
+  border: var(--border);
+  border-radius: var(--radius-control);
+  color: var(--secondary);
+  text-align: center;
+  font-size: var(--font-small);
 }
 .utility-note {
   color: var(--secondary);

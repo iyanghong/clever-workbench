@@ -247,24 +247,111 @@ async function pathExists(output: string) {
     throw error;
   }
 }
-async function nextRestoreDirectory(parent: string, mode: 'preview' | 'create') {
+async function nextNamedDirectory(
+  parent: string,
+  baseName: string,
+  mode: 'preview' | 'create',
+  dirMode = 0o700,
+) {
   for (let number = 1; ; number++) {
-    const name = number === 1 ? 'restored' : `restored (${number})`;
+    const name = number === 1 ? baseName : `${baseName} (${number})`;
     const output = path.join(parent, name);
     if (mode === 'preview') {
       if (!(await pathExists(output))) return output;
       continue;
     }
     try {
-      await fs.mkdir(output, { mode: 0o700 });
+      await fs.mkdir(output, { mode: dirMode });
       return output;
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
     }
   }
 }
+async function nextRestoreDirectory(parent: string, mode: 'preview' | 'create') {
+  return nextNamedDirectory(parent, 'restored', mode, 0o700);
+}
 export async function previewRestoreOutput(parent: string) {
   return nextRestoreDirectory(await ordinaryPath(parent, true), 'preview');
+}
+export async function previewExportOutput(sourceInput: string, outputDir = '') {
+  const source = await ordinaryPath(sourceInput, true);
+  if (source === path.dirname(source)) throw new Error('不能导出根目录。');
+  checkNames([path.basename(source)]);
+  const parent = await outputParent(outputDir, path.dirname(source));
+  return nextNamedDirectory(parent, `${path.basename(source)}-export`, 'preview', 0o755);
+}
+export async function exportSelectedFiles(
+  input: string,
+  outputDir = '',
+  files: string[],
+  report: Report = quiet,
+  own: Own = noOwner,
+) {
+  report({ phase: '扫描文件', processed: 0, total: null });
+  const source = await ordinaryPath(input, true);
+  if (source === path.dirname(source)) throw new Error('不能导出根目录。');
+  checkNames([path.basename(source)]);
+  const { available, missing } = await inspectFiles(source, files);
+  if (missing.length) throw new Error('文件清单已变化，请重新预览。');
+  if (!available.length) throw new Error('没有可导出文件。');
+  const items: { relative: string; file: string; size: number }[] = [];
+  for (const relative of available) {
+    const file = path.join(source, ...relative.split('/'));
+    items.push({ relative, file, size: (await fs.stat(file)).size });
+  }
+  const total = items.reduce((sum, item) => sum + item.size, 0);
+  const parent = await outputParent(outputDir, path.dirname(source));
+  let output: string | undefined;
+  let ownerCleansOutput = false;
+  try {
+    output = await nextNamedDirectory(parent, `${path.basename(source)}-export`, 'create', 0o755);
+    ownerCleansOutput = own(output) === 'cleanup-on-error';
+    let processed = 0;
+    report({ phase: '导出文件', processed, total });
+    for (const item of items) {
+      // Recheck each selected path immediately before reading; never follow a swapped symlink.
+      const check = await inspectFiles(source, [item.relative]);
+      if (check.missing.length) throw new Error(`文件已移除：${item.relative}`);
+      const target = path.join(output, ...item.relative.split('/'));
+      await fs.mkdir(path.dirname(target), { recursive: true });
+      const handle = await fs.open(item.file, constants.O_RDONLY | (constants.O_NOFOLLOW || 0));
+      let streamed = false;
+      try {
+        const stat = await handle.stat();
+        if (!stat.isFile()) throw new Error('输入不再是普通文件。');
+        const mode = (stat.mode & 0o755) | 0o600;
+        const meter = new Transform({
+          transform(chunk: Buffer, _encoding, callback) {
+            processed += chunk.length;
+            report({
+              phase: '导出文件',
+              processed,
+              total: Math.max(total, processed),
+              filename: item.relative,
+            });
+            callback(null, chunk);
+          },
+        });
+        streamed = true;
+        await pipeline(handle.createReadStream(), meter, createWriteStream(target, { flags: 'wx', mode }));
+        if (stat.size === 0)
+          report({
+            phase: '导出文件',
+            processed,
+            total: Math.max(total, processed),
+            filename: item.relative,
+          });
+      } finally {
+        if (!streamed) await handle.close().catch(() => {});
+      }
+    }
+    report({ phase: '导出文件', processed, total: processed });
+    return output;
+  } catch (error) {
+    if (output && !ownerCleansOutput) await fs.rm(output, { recursive: true, force: true });
+    throw error;
+  }
 }
 export async function encryptPath(
   input: string,

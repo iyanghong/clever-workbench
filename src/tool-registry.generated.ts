@@ -1,4 +1,6 @@
 // 由 scripts/generate-tools.mjs 生成，请勿手动修改。
+import type { State as dirDiffState } from '../tools/dir-diff/contract.ts';
+import type { Command as dirDiffCommand } from '../tools/dir-diff/contract.ts';
 import type { State as zipTextState } from '../tools/zip-text/contract.ts';
 import type { Command as zipTextCommand } from '../tools/zip-text/contract.ts';
 export const toolCatalog = [
@@ -13,6 +15,12 @@ export const toolCatalog = [
     title: "数据格式助手",
     description: "格式化、压缩、排序和提取 JSON，处理转义文本。",
     guidance: null,
+  },
+  {
+    id: "dir-diff",
+    title: "目录对比与 Git",
+    description: "只读对比两个本地目录的文件树与内容差异，或按文件树查看 Git 目录每个文件的最后提交日期。",
+    guidance: "dir-diff",
   },
   {
     id: "table-data",
@@ -40,8 +48,10 @@ export const toolCatalog = [
   },
 ] as const;
 export interface ToolStates {
+  'dir-diff': dirDiffState;
   'zip-text': zipTextState;
 }
 export interface ToolCommands {
+  'dir-diff': dirDiffCommand;
   'zip-text': zipTextCommand;
 }

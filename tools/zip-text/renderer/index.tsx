@@ -13,7 +13,7 @@ import {
 } from 'antd';
 import dayjs from 'dayjs';
 import { openDialogSelector } from '../../../src/shared/modal-state';
-import { PageHeading } from '../../../src/shared/WorkspaceUI';
+import { PageHeading, SegmentedControl } from '../../../src/shared/WorkspaceUI';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArchiveIcon,
@@ -21,6 +21,7 @@ import {
   ClipboardTextIcon,
   ArrowRightIcon,
   CheckCircleIcon,
+  ExportIcon,
 } from '@phosphor-icons/react';
 import {
   DEFAULT_GIT_COMMIT_PAGE_SIZE,
@@ -42,8 +43,10 @@ import type { ToolPageProps } from '../../../src/tool-types';
 import { GuidanceButton } from '../../../src/features/guidance/Guidance';
 
 type Mode = 'pack' | 'git' | 'restore' | 'paste';
+type GitOutputMode = 'archive' | 'export';
 type Draft = ZipSettings & {
   mode: Mode;
+  gitOutputMode: GitOutputMode;
   branch: string;
   author: string;
   keyword: string;
@@ -57,6 +60,7 @@ type Draft = ZipSettings & {
 const initial = (): Draft => ({
   ...defaultZipSettings,
   mode: 'pack',
+  gitOutputMode: 'archive',
   branch: '',
   author: '',
   keyword: '',
@@ -114,13 +118,17 @@ export default function ZipTextPage({ registerFlush }: ToolPageProps) {
   const [visibleParts, setVisibleParts] = useState(200);
   const [visibleFiles, setVisibleFiles] = useState(200);
   const [restoreOutputPreview, setRestoreOutputPreview] = useState('');
-  const packing = draft.mode === 'pack' || draft.mode === 'git';
+  const [exportOutputPreview, setExportOutputPreview] = useState('');
+  const gitExporting = draft.mode === 'git' && draft.gitOutputMode === 'export';
+  const packing = draft.mode === 'pack' || (draft.mode === 'git' && !gitExporting);
   const busy = sending || !!state?.busy;
   const restoring =
     state?.busy && (state.operation === 'restore' || state.operation === 'paste.restore');
-  const restoreParent = packing
-    ? ''
-    : draft.outputDir || (draft.mode === 'restore' ? draft.source : '');
+  const exporting = state?.busy && state.operation === 'git.export';
+  const restoreParent =
+    draft.mode === 'restore' || draft.mode === 'paste'
+      ? draft.outputDir || (draft.mode === 'restore' ? draft.source : '')
+      : '';
   const pasteShortcut = window.desktop.platform === 'darwin' ? '⌘V' : 'Ctrl+V';
   const update = (patch: Partial<Draft>) => {
     const next = { ...draftRef.current, ...patch };
@@ -291,6 +299,25 @@ export default function ZipTextPage({ registerFlush }: ToolPageProps) {
       clearTimeout(timer);
     };
   }, [restoreParent, restoring, state?.output]);
+  useEffect(() => {
+    setExportOutputPreview('');
+    if (!gitExporting || !draft.source.trim() || exporting) return;
+    let active = true;
+    const timer = setTimeout(async () => {
+      const result = await window.desktop.tools
+        .command('zip-text', {
+          type: 'git.export.previewOutput',
+          source: draft.source,
+          outputDir: draft.outputDir,
+        })
+        .catch(() => null);
+      if (active) setExportOutputPreview(result?.exportOutputPreview ?? '');
+    }, 200);
+    return () => {
+      active = false;
+      clearTimeout(timer);
+    };
+  }, [gitExporting, draft.source, draft.outputDir, exporting, state?.output]);
   async function choose(kind: 'file' | 'directory' | 'output') {
     try {
       const selected = await window.desktop.tools.choosePath(kind);
@@ -305,6 +332,15 @@ export default function ZipTextPage({ registerFlush }: ToolPageProps) {
     }
   }
   async function start() {
+    const settings = settingsOf(draft);
+    if (gitExporting) {
+      await send({
+        type: 'git.export',
+        settings,
+        commits: draft.selected,
+      });
+      return;
+    }
     if (!password) {
       setError('请输入归档密码。');
       return;
@@ -313,7 +349,6 @@ export default function ZipTextPage({ registerFlush }: ToolPageProps) {
       setError('两次输入的密码不一致。');
       return;
     }
-    const settings = settingsOf(draft);
     const accepted = await send(
       packing
         ? {
@@ -335,8 +370,7 @@ export default function ZipTextPage({ registerFlush }: ToolPageProps) {
   const canRun =
     !!state &&
     !busy &&
-    !!password &&
-    validSize(draft.partSizeMB) &&
+    (gitExporting || (!!password && validSize(draft.partSizeMB))) &&
     (draft.mode === 'paste' ? state.partsReady && !!draft.outputDir : !!draft.source.trim()) &&
     (draft.mode !== 'git' || (previewCurrent && !!preview?.available.length));
   const branchMatched = !!draft.branch && draft.branch === state?.branch;
@@ -469,7 +503,7 @@ export default function ZipTextPage({ registerFlush }: ToolPageProps) {
       <PageHeading
         title="ZIP 文本归档"
         eyebrow="本地工具"
-        description="把文件或 Git 变更整理为加密文本，也可还原已有分片。"
+        description="把文件或 Git 变更整理为加密文本、直接导出 Git 变更文件，也可还原已有分片。"
         actions={
           <GuidanceButton
             guideId={activeMode.guideId}
@@ -883,7 +917,7 @@ export default function ZipTextPage({ registerFlush }: ToolPageProps) {
                   {previewCurrent && (
                     <div className="tool-preview">
                       <h3>
-                        将打包 {preview.available.length} 个文件
+                        {gitExporting ? '将导出' : '将打包'} {preview.available.length} 个文件
                         {preview.missing.length > 0
                           ? `，跳过 ${preview.missing.length} 个缺失文件`
                           : ''}
@@ -1048,6 +1082,29 @@ export default function ZipTextPage({ registerFlush }: ToolPageProps) {
                   )}
                 </div>
               )}
+              {draft.mode === 'git' && (
+                <div className="tool-field tool-output-mode">
+                  <span className="tool-field-label">输出方式</span>
+                  <SegmentedControl
+                    label="输出方式"
+                    value={draft.gitOutputMode}
+                    disabled={busy || !state}
+                    options={[
+                      { value: 'archive', label: '加密 TXT 分片' },
+                      { value: 'export', label: '直接导出文件' },
+                    ]}
+                    onChange={(gitOutputMode) => {
+                      update({ gitOutputMode });
+                      setError('');
+                    }}
+                  />
+                  <p className="tool-hint">
+                    {gitExporting
+                      ? '免密码直接按原目录结构导出已选提交对应的当前磁盘文件，不加密、不覆盖已有目录。'
+                      : '按当前磁盘内容加密打包为可还原的 TXT 分片，需设置归档密码。'}
+                  </p>
+                </div>
+              )}
               <div className="tool-field">
                 <label htmlFor="zip-output">输出位置</label>
                 <div className="tool-path">
@@ -1058,9 +1115,11 @@ export default function ZipTextPage({ registerFlush }: ToolPageProps) {
                     placeholder={
                       draft.mode === 'paste'
                         ? '请选择输出目录'
-                        : packing
-                          ? '留空保存到源文件或目录旁'
-                          : '留空保存到分片目录内'
+                        : gitExporting
+                          ? '留空保存到 Git 工作目录旁'
+                          : packing
+                            ? '留空保存到源文件或目录旁'
+                            : '留空保存到分片目录内'
                     }
                     onChange={(e) => update({ outputDir: e.target.value })}
                   />
@@ -1076,7 +1135,18 @@ export default function ZipTextPage({ registerFlush }: ToolPageProps) {
                 </div>
               </div>
               <p className="tool-hint" id="zip-output-hint">
-                {packing ? (
+                {gitExporting ? (
+                  <>
+                    {exportOutputPreview ? (
+                      <>
+                        预计保存到 <code>{exportOutputPreview}</code>。
+                      </>
+                    ) : (
+                      '在输出位置新建“原名称-export”文件夹；留空则保存到 Git 工作目录旁。'
+                    )}
+                    名称已占用时自动编号，保留已有文件。
+                  </>
+                ) : packing ? (
                   '在输出位置新建“原名称.txtparts”；留空则保存到源文件或目录旁。已有目标目录不会被覆盖。'
                 ) : (
                   <>
@@ -1108,26 +1178,28 @@ export default function ZipTextPage({ registerFlush }: ToolPageProps) {
                   <small>1～200 MB，默认 50 MB。</small>
                 </div>
               )}
-              <div className="tool-fields-two">
-                <label className="tool-field">
-                  {packing ? '设置归档密码' : '归档密码'}
-                  <Input.Password
-                    autoComplete="new-password"
-                    value={password}
-                    onChange={(e) => setPassword(e.target.value)}
-                  />
-                </label>
-                {packing && (
+              {!gitExporting && (
+                <div className="tool-fields-two">
                   <label className="tool-field">
-                    再次输入密码
+                    {packing ? '设置归档密码' : '归档密码'}
                     <Input.Password
                       autoComplete="new-password"
-                      value={confirm}
-                      onChange={(e) => setConfirm(e.target.value)}
+                      value={password}
+                      onChange={(e) => setPassword(e.target.value)}
                     />
                   </label>
-                )}
-              </div>
+                  {packing && (
+                    <label className="tool-field">
+                      再次输入密码
+                      <Input.Password
+                        autoComplete="new-password"
+                        value={confirm}
+                        onChange={(e) => setConfirm(e.target.value)}
+                      />
+                    </label>
+                  )}
+                </div>
+              )}
             </fieldset>
           </ConfigProvider>
           {(error || state?.error) && (
@@ -1143,10 +1215,20 @@ export default function ZipTextPage({ registerFlush }: ToolPageProps) {
               disabled={!canRun}
               onClick={() => void start()}
             >
-              {packing ? <ArchiveIcon size={18} /> : <ArrowRightIcon size={18} />}
-              {packing ? '开始归档' : '开始还原'}
+              {gitExporting ? (
+                <ExportIcon size={18} />
+              ) : packing ? (
+                <ArchiveIcon size={18} />
+              ) : (
+                <ArrowRightIcon size={18} />
+              )}
+              {gitExporting ? '导出文件' : packing ? '开始归档' : '开始还原'}
             </Button>
-            <span>密码仅用于本次处理，不会保存。</span>
+            <span>
+              {gitExporting
+                ? '直接导出当前磁盘文件，不加密，不修改原仓库。'
+                : '密码仅用于本次处理，不会保存。'}
+            </span>
           </div>
         </section>
         <aside className="tool-status" aria-label="工具运行状态">
@@ -1206,8 +1288,16 @@ export default function ZipTextPage({ registerFlush }: ToolPageProps) {
           )}
           {!state?.busy && !state?.output && (
             <>
-              <ArchiveIcon className="tool-status-icon" size={40} weight="duotone" />
-              <p>选择输入、输出位置和密码后开始。</p>
+              {gitExporting ? (
+                <ExportIcon className="tool-status-icon" size={40} weight="duotone" />
+              ) : (
+                <ArchiveIcon className="tool-status-icon" size={40} weight="duotone" />
+              )}
+              <p>
+                {gitExporting
+                  ? '选择提交和输出位置后直接导出文件，无需密码。'
+                  : '选择输入、输出位置和密码后开始。'}
+              </p>
             </>
           )}
           <div className="tool-status-note">

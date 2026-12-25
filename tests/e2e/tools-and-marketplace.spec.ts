@@ -477,6 +477,37 @@ test('ZIP 文本归档：Git 提交筛选预览打包，以及关键字模糊筛
       'current content',
     );
 
+    // Part A2: Git 筛选免密码直接导出文件，自动编号不覆盖并保留已选提交
+    await page.getByRole('radio', { name: '直接导出文件', exact: true }).locator('..').click();
+    await expect(page.getByRole('heading', { name: '将导出 1 个文件', exact: true })).toBeVisible();
+    await expect(page.getByLabel('每个 TXT 大小上限', { exact: true })).toHaveCount(0);
+    await expect(page.getByLabel('设置归档密码', { exact: true })).toHaveCount(0);
+    await expect(page.locator('#zip-output-hint')).toContainText('repository-export');
+    const exportButton = page.getByRole('button', { name: '导出文件', exact: true });
+    await expect(exportButton).toBeEnabled();
+    await page.screenshot({ path: info.outputPath('zip-git-direct-export.png') });
+    await exportButton.click();
+    await zipIdle(page);
+    const firstExport = await zipState(page);
+    expect(firstExport.error).toBe('');
+    expect(path.basename(firstExport.output)).toBe('repository-export');
+    expect(await fs.readFile(path.join(firstExport.output, 'file.txt'), 'utf8')).toBe(
+      'current content',
+    );
+    await fs.writeFile(path.join(firstExport.output, 'keep.txt'), 'existing');
+    await exportButton.click();
+    await zipIdle(page);
+    const secondExport = await zipState(page);
+    expect(secondExport.error).toBe('');
+    expect(path.basename(secondExport.output)).toBe('repository-export (2)');
+    expect(await fs.readFile(path.join(firstExport.output, 'keep.txt'), 'utf8')).toBe('existing');
+    expect(await fs.readFile(path.join(secondExport.output, 'file.txt'), 'utf8')).toBe(
+      'current content',
+    );
+    await page.getByRole('radio', { name: '加密 TXT 分片', exact: true }).locator('..').click();
+    await expect(page.getByRole('heading', { name: '将打包 1 个文件', exact: true })).toBeVisible();
+    await expect(page.getByLabel('设置归档密码', { exact: true })).toBeVisible();
+
     // Part B: Git 提交关键字模糊筛选、单列分页、跨页批量选择与仅看已选
     await page.getByLabel('作者', { exact: true }).fill('');
     await page.getByLabel('Git 工作目录', { exact: true }).fill(pagerSource);
@@ -648,6 +679,9 @@ test('内置效率工具：配置对比、数据格式、时间 Cron、批量文
   await page.getByLabel('对比配置').fill('{"a":1,"b":3}');
   await page.getByRole('button', { name: '开始对比' }).click();
   await expect(page.getByText('新增 1 行，删除 1 行，相同 3 行')).toBeVisible();
+  await page.getByText('左右分栏', { exact: true }).click();
+  await expect(page.getByText('左侧内容', { exact: true })).toBeVisible();
+  await page.getByText('统一视图', { exact: true }).click();
 
   await page.getByRole('button', { name: '工具', exact: true }).click();
   await openBuiltinTool(page, '数据格式助手');
@@ -689,6 +723,148 @@ test('内置效率工具：配置对比、数据格式、时间 Cron、批量文
   await page.getByLabel('表格数据输入').fill(json);
   await page.getByRole('button', { name: '转换数据' }).click();
   await expect(page.getByLabel('表格数据输出')).toHaveValue(csv);
+});
+
+test('目录对比与 Git：双目录内容 diff、导出补丁、Git 文件最后提交日期树、分支切换与响应式主题', async ({
+  app,
+  page,
+}, info) => {
+  const work = await fs.mkdtemp(path.join(os.tmpdir(), 'cwb-e2e-dir-diff-'));
+  const leftDir = path.join(work, 'left');
+  const rightDir = path.join(work, 'right');
+  const repoDir = path.join(work, 'repo');
+  const exportDiffPath = info.outputPath('dir-diff.diff');
+  const exportCsvPath = info.outputPath('git-dates.csv');
+
+  try {
+    // 1. 准备双目录对比样本
+    await fs.mkdir(path.join(leftDir, 'src'), { recursive: true });
+    await fs.mkdir(path.join(rightDir, 'src'), { recursive: true });
+    await fs.writeFile(
+      path.join(leftDir, 'src', 'service.ts'),
+      'export const mode = "old";\nexport const keep = true;\n',
+      'utf8',
+    );
+    await fs.writeFile(
+      path.join(rightDir, 'src', 'service.ts'),
+      'export const mode = "new";\nexport const keep = true;\n',
+      'utf8',
+    );
+    await fs.writeFile(path.join(leftDir, 'only-left.txt'), 'removed line\n', 'utf8');
+    await fs.writeFile(path.join(rightDir, 'only-right.txt'), 'added line\n', 'utf8');
+    await fs.writeFile(path.join(leftDir, 'eol.txt'), 'line1\r\nline2\r\n', 'utf8');
+    await fs.writeFile(path.join(rightDir, 'eol.txt'), 'line1\nline2\n', 'utf8');
+    await fs.writeFile(path.join(leftDir, 'bin.dat'), Buffer.from([0, 1, 2]));
+    await fs.writeFile(path.join(rightDir, 'bin.dat'), Buffer.from([0, 9, 2]));
+
+    // 2. 准备临时 Git 仓库样本
+    await fs.mkdir(path.join(repoDir, 'pkg'), { recursive: true });
+    const gitExec = (args: string[], extraEnv: Record<string, string> = {}) =>
+      execFileSync('git', ['-C', repoDir, ...args], {
+        env: { ...process.env, GIT_TERMINAL_PROMPT: '0', ...extraEnv },
+        encoding: 'utf8',
+      });
+    gitExec(['init', '-b', 'main']);
+    gitExec(['config', 'user.name', 'E2E Tester']);
+    gitExec(['config', 'user.email', 'e2e@example.com']);
+    await fs.writeFile(path.join(repoDir, 'README.md'), '# demo\n', 'utf8');
+    await fs.writeFile(path.join(repoDir, 'pkg', 'index.ts'), 'export const a = 1;\n', 'utf8');
+    gitExec(['add', '.']);
+    gitExec(['commit', '-m', '首次提交'], {
+      GIT_AUTHOR_DATE: '2024-02-01T08:00:00Z',
+      GIT_COMMITTER_DATE: '2024-02-01T08:00:00Z',
+    });
+    await fs.writeFile(path.join(repoDir, 'pkg', 'index.ts'), 'export const a = 2;\n', 'utf8');
+    gitExec(['add', 'pkg/index.ts']);
+    gitExec(['commit', '-m', '更新模块'], {
+      GIT_AUTHOR_DATE: '2024-06-10T09:30:00Z',
+      GIT_COMMITTER_DATE: '2024-06-10T09:30:00Z',
+    });
+    gitExec(['checkout', '-b', 'feature/demo']);
+    await fs.writeFile(path.join(repoDir, 'pkg', 'feature.ts'), 'export const f = 1;\n', 'utf8');
+    gitExec(['add', 'pkg/feature.ts']);
+    gitExec(['commit', '-m', '分支新增文件'], {
+      GIT_AUTHOR_DATE: '2024-07-05T10:00:00Z',
+      GIT_COMMITTER_DATE: '2024-07-05T10:00:00Z',
+    });
+    gitExec(['checkout', 'main']);
+    await fs.writeFile(path.join(repoDir, 'pkg', 'index.ts'), 'export const a = 3;\n', 'utf8');
+    await fs.writeFile(path.join(repoDir, 'untracked.txt'), 'draft\n', 'utf8');
+
+    // 3. 在界面完成目录对比、统一/分栏切换、忽略换行符及导出 .diff
+    await page.setViewportSize({ width: 1280, height: 850 });
+    await sidebar(page, '工具').click();
+    await openBuiltinTool(page, '目录对比与 Git');
+    await page.getByLabel('基准目录（左）').fill(leftDir);
+    await page.getByLabel('对比目录（右）').fill(rightDir);
+    await page.getByRole('checkbox', { name: '忽略换行符差异（CRLF/LF）' }).check();
+    await page.getByRole('button', { name: '开始对比' }).click();
+
+    await expect(page.getByLabel('目录对比统计')).toContainText('新增 1');
+    await expect(page.getByLabel('目录对比统计')).toContainText('修改 2');
+    await expect(page.getByLabel('目录对比统计')).toContainText('删除 1');
+    await expect(page.getByLabel('目录对比统计')).toContainText('一致 1');
+
+    const treePane = page.getByLabel('差异文件树');
+    await treePane.getByRole('button', { name: /service\.ts/ }).click();
+    await expect(page.getByLabel('文件内容差异')).toContainText('export const mode = "old";');
+    await expect(page.getByLabel('文件内容差异')).toContainText('export const mode = "new";');
+    await page.getByText('左右分栏', { exact: true }).click();
+    await expect(page.getByText('左侧内容', { exact: true })).toBeVisible();
+    await page.getByText('统一视图', { exact: true }).click();
+
+    await treePane.getByRole('button', { name: /bin\.dat/ }).click();
+    await expect(page.getByText(/二进制文件不支持文本逐行对比/)).toBeVisible();
+
+    await saveToFile(app, exportDiffPath);
+    await page.getByRole('button', { name: /导出 \.diff 补丁/ }).click();
+    await expect
+      .poll(async () => fs.readFile(exportDiffPath, 'utf8').catch(() => ''))
+      .toContain('diff --git a/src/service.ts b/src/service.ts');
+
+    // 窄窗口返回文件树 & 深色主题无横向滚动条
+    await page.setViewportSize({ width: 760, height: 850 });
+    await page.evaluate(() => window.desktop.mutate({ type: 'settings', theme: 'dark' }));
+    await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
+    await expect(page.getByRole('button', { name: '返回文件树' })).toBeVisible();
+    expect(
+      await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth),
+    ).toBe(false);
+    await page.getByRole('button', { name: '返回文件树' }).click();
+    await expect(treePane).toBeVisible();
+    await page.setViewportSize({ width: 1280, height: 850 });
+    await page.evaluate(() => window.desktop.mutate({ type: 'settings', theme: 'light' }));
+
+    // 4. 切换 Git 文件提交树，验证文件与文件夹提交日期、未提交徽标、切分支快照与导出 CSV
+    await page.getByRole('tab', { name: 'Git 文件提交树' }).click();
+    await page.getByLabel('Git 目录').fill(repoDir);
+    await page.getByRole('button', { name: '扫描提交日期' }).click();
+
+    const gitTreePane = page.getByLabel('Git 文件最后提交日期树');
+    await expect(gitTreePane).toContainText('index.ts');
+    await expect(gitTreePane).toContainText('更新模块');
+    await expect(gitTreePane).toContainText('未提交修改');
+    await expect(gitTreePane).toContainText('untracked.txt');
+    await expect(gitTreePane).toContainText('未跟踪');
+
+    // 切换分支查看快照
+    await selectChoice(page.getByLabel('分支或引用'), 'refs/heads/feature/demo');
+    await expect(page.getByText(/当前查看的是分支快照/)).toBeVisible();
+    await expect(gitTreePane).toContainText('feature.ts');
+    await expect(gitTreePane).not.toContainText('untracked.txt');
+
+    await saveToFile(app, exportCsvPath);
+    await page.getByRole('button', { name: /导出 CSV/ }).click();
+    await expect
+      .poll(async () => fs.readFile(exportCsvPath, 'utf8').catch(() => ''))
+      .toContain('pkg/feature.ts');
+  } finally {
+    await page.setViewportSize({ width: 1280, height: 850 }).catch(() => {});
+    await page
+      .evaluate(() => window.desktop.mutate({ type: 'settings', theme: 'light' }))
+      .catch(() => {});
+    await fs.rm(work, { recursive: true, force: true }).catch(() => {});
+  }
 });
 
 test('外部工具沙箱：离线 iframe 权限与外观、文件与剪贴板限额、合集导入导出、官方样例与零外网隔离', async ({

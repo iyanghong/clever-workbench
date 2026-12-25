@@ -1,0 +1,449 @@
+@layer legacy {
+  .dir-diff-page {
+    width: 100%;
+    max-width: 1480px;
+    margin: 0 auto;
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-4);
+    min-width: 0;
+  }
+
+  .dir-diff-banner {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-3);
+    padding: var(--space-3) var(--space-4);
+    border: var(--border);
+    border-radius: var(--radius-control);
+    background: var(--panel);
+    flex-wrap: wrap;
+  }
+
+  .dir-diff-progress-meta {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+    flex: 1;
+  }
+
+  .dir-diff-progress-file {
+    color: var(--secondary);
+    font-size: var(--font-small);
+    font-family: var(--font-mono);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .dir-diff-card {
+    border: var(--border);
+    border-radius: var(--radius-panel);
+    background: var(--panel);
+  }
+
+  .dir-diff-path-grid {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+    gap: var(--space-3);
+    align-items: end;
+  }
+
+  .dir-diff-path-field {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-2);
+    min-width: 0;
+  }
+
+  .dir-diff-path-label {
+    font-size: var(--font-small);
+    font-weight: 500;
+    color: var(--text);
+  }
+
+  .dir-diff-path-row {
+    display: flex;
+    gap: var(--space-2);
+    align-items: center;
+    min-width: 0;
+  }
+
+  .dir-diff-path-row .ant-input {
+    min-width: 0;
+    flex: 1;
+    font-family: var(--font-mono);
+    font-size: var(--font-small);
+  }
+
+  .dir-diff-options-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-3) var(--space-5);
+    margin-top: var(--space-3);
+  }
+
+  .dir-diff-custom-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-3);
+    margin-top: var(--space-3);
+  }
+
+  .dir-diff-custom-input {
+    flex: 1;
+    min-width: 240px;
+    font-family: var(--font-mono);
+    font-size: var(--font-small);
+  }
+
+  .dir-diff-summary-bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-3);
+  }
+
+  .dir-diff-stats {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-2);
+    font-size: var(--font-small);
+  }
+
+  .dir-diff-export-group {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-2);
+  }
+
+  .dir-diff-split {
+    display: grid;
+    grid-template-columns: minmax(280px, 360px) minmax(0, 1fr);
+    gap: var(--space-4);
+    align-items: start;
+    min-width: 0;
+  }
+
+  .dir-diff-tree-pane,
+  .dir-diff-detail-pane {
+    border: var(--border);
+    border-radius: var(--radius-panel);
+    background: var(--panel);
+    min-width: 0;
+    overflow: hidden;
+  }
+
+  .dir-diff-pane-toolbar {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-2);
+    padding: var(--space-3);
+    border-bottom: var(--border);
+  }
+
+  .dir-diff-pane-toolbar-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-2);
+  }
+
+  .dir-diff-tree-scroll {
+    max-height: 600px;
+    overflow: auto;
+    padding: var(--space-2);
+  }
+
+  .dir-diff-tree-list {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+  }
+
+  .dir-diff-tree-item {
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
+    width: 100%;
+    padding: 5px var(--space-2);
+    border: 0;
+    border-radius: var(--radius-control);
+    background: transparent;
+    color: var(--text);
+    text-align: left;
+    font-size: var(--font-small);
+    cursor: pointer;
+  }
+
+  .dir-diff-tree-item:hover {
+    background: var(--hover, color-mix(in srgb, var(--accent) 8%, transparent));
+  }
+
+  .dir-diff-tree-item.is-selected {
+    background: var(--selected, color-mix(in srgb, var(--accent) 16%, transparent));
+    font-weight: 500;
+  }
+
+  .dir-diff-tree-name {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .dir-diff-status-dot {
+    flex-shrink: 0;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 20px;
+    padding: 0 5px;
+    border-radius: 4px;
+    font-family: var(--font-mono);
+    font-size: 11px;
+    font-weight: 600;
+    line-height: 18px;
+  }
+
+  .dir-diff-status-added {
+    background: color-mix(in srgb, var(--success, #16a34a) 16%, transparent);
+    color: var(--success, #15803d);
+  }
+
+  .dir-diff-status-removed {
+    background: color-mix(in srgb, var(--danger, #dc2626) 16%, transparent);
+    color: var(--danger, #dc2626);
+  }
+
+  .dir-diff-status-modified {
+    background: color-mix(in srgb, var(--accent, #2563eb) 16%, transparent);
+    color: var(--accent, #2563eb);
+  }
+
+  .dir-diff-status-same {
+    background: color-mix(in srgb, var(--line) 45%, transparent);
+    color: var(--secondary);
+  }
+
+  .dir-diff-status-skipped {
+    background: color-mix(in srgb, #d97706 16%, transparent);
+    color: #b45309;
+  }
+
+  [data-theme='dark'] .dir-diff-status-skipped {
+    color: #fbbf24;
+  }
+
+  .dir-diff-detail-header {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-2) var(--space-3);
+    padding: var(--space-3) var(--space-4);
+    border-bottom: var(--border);
+  }
+
+  .dir-diff-detail-title {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-2);
+    min-width: 0;
+    flex: 1;
+  }
+
+  .dir-diff-detail-path {
+    font-family: var(--font-mono);
+    font-size: var(--font-small);
+    font-weight: 600;
+    overflow-wrap: anywhere;
+  }
+
+  .dir-diff-detail-body {
+    padding: var(--space-3) var(--space-4);
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-3);
+    min-width: 0;
+  }
+
+  .dir-diff-empty-detail {
+    padding: var(--space-7) var(--space-4);
+    color: var(--secondary);
+    text-align: center;
+    font-size: var(--font-small);
+  }
+
+  .dir-diff-meta-dl {
+    display: grid;
+    grid-template-columns: 110px minmax(0, 1fr);
+    gap: var(--space-2) var(--space-3);
+    margin: 0;
+    font-size: var(--font-small);
+  }
+
+  .dir-diff-meta-dl dt {
+    color: var(--secondary);
+  }
+
+  .dir-diff-meta-dl dd {
+    margin: 0;
+    font-family: var(--font-mono);
+    overflow-wrap: anywhere;
+  }
+
+  .dir-diff-mobile-back {
+    display: none;
+  }
+
+  /* Git File Commit Tree */
+  .dir-diff-git-controls {
+    display: grid;
+    grid-template-columns: minmax(0, 1.5fr) minmax(200px, 1fr) auto;
+    gap: var(--space-3);
+    align-items: end;
+  }
+
+  .dir-diff-git-filters {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-2) var(--space-3);
+    padding: var(--space-3);
+    border-bottom: var(--border);
+  }
+
+  .dir-diff-git-table-wrap {
+    max-height: 620px;
+    overflow: auto;
+  }
+
+  .dir-diff-git-row {
+    display: grid;
+    grid-template-columns: minmax(220px, 1.8fr) 152px minmax(180px, 1.4fr) auto;
+    gap: var(--space-3);
+    align-items: center;
+    padding: 6px var(--space-3);
+    border-bottom: 1px solid color-mix(in srgb, var(--line) 45%, transparent);
+    font-size: var(--font-small);
+    min-width: 680px;
+  }
+
+  .dir-diff-git-row.is-header {
+    position: sticky;
+    top: 0;
+    z-index: 1;
+    background: var(--panel);
+    color: var(--secondary);
+    font-weight: 500;
+    border-bottom: var(--border);
+  }
+
+  .dir-diff-git-row:not(.is-header):hover {
+    background: var(--hover, color-mix(in srgb, var(--accent) 6%, transparent));
+  }
+
+  .dir-diff-git-name-cell {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+  }
+
+  .dir-diff-git-folder-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    border: 0;
+    padding: 2px 4px;
+    margin: -2px -4px;
+    border-radius: 4px;
+    background: transparent;
+    color: var(--text);
+    font: inherit;
+    font-weight: 500;
+    cursor: pointer;
+    min-width: 0;
+    text-align: left;
+  }
+
+  .dir-diff-git-folder-btn:hover {
+    background: color-mix(in srgb, var(--accent) 10%, transparent);
+  }
+
+  .dir-diff-git-date {
+    font-family: var(--font-mono);
+    color: var(--text);
+    white-space: nowrap;
+  }
+
+  .dir-diff-git-date.is-muted {
+    color: var(--secondary);
+  }
+
+  .dir-diff-git-commit {
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
+    min-width: 0;
+    color: var(--secondary);
+  }
+
+  .dir-diff-git-sha {
+    flex-shrink: 0;
+    font-family: var(--font-mono);
+    font-size: 11px;
+    padding: 1px 5px;
+    border-radius: 4px;
+    background: color-mix(in srgb, var(--line) 35%, transparent);
+    color: var(--text);
+  }
+
+  .dir-diff-git-subject {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    min-width: 0;
+    flex: 1;
+  }
+
+  .dir-diff-git-actions {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    justify-content: flex-end;
+  }
+
+  @media (max-width: 960px) {
+    .dir-diff-path-grid,
+    .dir-diff-git-controls {
+      grid-template-columns: minmax(0, 1fr);
+    }
+
+    .dir-diff-split {
+      grid-template-columns: minmax(0, 1fr);
+    }
+
+    .dir-diff-split.has-selection .dir-diff-tree-pane {
+      display: none;
+    }
+
+    .dir-diff-split:not(.has-selection) .dir-diff-detail-pane {
+      display: none;
+    }
+
+    .dir-diff-mobile-back {
+      display: inline-flex;
+    }
+  }
+}

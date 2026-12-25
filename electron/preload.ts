@@ -138,6 +138,7 @@ const api: DesktopAPI = {
     state: (id) => call('tool-state', id),
     command: (id, command) => call('tool-command', id, command),
     choosePath: (kind) => call('tool-path', kind),
+    chooseSavePath: (options) => call('tool-save-path', options),
     openOutput: (id) => call('tool-open-output', id),
   },
   updateSnapshot: () => call('update-snapshot'),

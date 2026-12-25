@@ -10,6 +10,7 @@
     "application-update",
     "automatic-backup",
     "backup-password",
+    "dir-diff",
     "documents-and-editor",
     "editor-formatting",
     "editor-images",

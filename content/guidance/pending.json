@@ -2,63 +2,21 @@
   "schemaVersion": 1,
   "kind": "release-draft",
   "operationChange": "changed",
-  "summary": "“文档”升级为本地多格式知识库，支持按目录授权 Agent、预览与检索 Office 和 PDF；ZIP 文本归档的 Git 筛选新增关键字模糊筛选与单列分页选择；工具广场支持安装和离线分享工具。升级前请导出工作台备份，迁出后还要单独备份知识空间原件。",
+  "summary": "ZIP 文本归档的 Git 筛选新增免密码直接导出文件功能，新增只读内置工具“目录对比与 Git”，并升级“配置对比”差异引擎与视图。",
   "changes": [
     {
-      "id": "knowledge-spaces",
-      "summary": "在“知识库”添加本地文件夹。首次打开旧资料时可选择迁出，Markdown 笔记及相对路径图片写入自选目录。PDF、Word、表格和演示文稿可在本机查找和预览。",
-      "guideIds": [
-        "knowledge-files"
-      ]
-    },
-    {
-      "id": "knowledge-control",
-      "summary": "新空间默认只在本机检索。在“设置 → 工作台 Agent”选择授权目录，查看有出处的回答或审批笔记修订。增强解析需要另行配置，扫描件可以按需处理。",
-      "guideIds": [
-        "knowledge-agent"
-      ]
-    },
-    {
-      "id": "knowledge-recovery",
-      "summary": "删除文件前先检查台账引用。删除成功后文件进入系统废纸篓。换机时请另行同步原件，再恢复 .cwb 并重新绑定本地目录。",
-      "guideIds": [
-        "recycle-documents",
-        "full-backup"
-      ]
-    },
-    {
-      "id": "marketplace-install",
-      "summary": "在“工具 → 工具广场”点击“刷新”，即可安装编解码与 JWT 解析、正则调试器。也可以在“管理源”中添加团队仓库。安装前请核对来源、版本和权限。",
-      "guideIds": [
-        "tool-marketplace"
-      ]
-    },
-    {
-      "id": "offline-tools",
-      "summary": "在“我的工具”中导入单包或合集，或从卡片菜单导出工具包。批量导出可一次分享多个工具。外部工具安装后离线运行，卸载会同时移除偏好和首页收藏。",
-      "guideIds": [
-        "tool-marketplace"
-      ]
-    },
-    {
-      "id": "tool-actions",
-      "summary": "可以把 JWT 的 Payload 直接交给数据格式助手，也能将正则匹配结果交给批量文本处理。工具申请创建任务或文档时，工作台会先展示调用方和准备写入的内容，请核对后再确认。",
-      "guideIds": [
-        "tool-marketplace"
-      ]
-    },
-    {
-      "id": "zip-git-commit-filter-pagination",
-      "summary": "在“工具 → ZIP 文本归档 → Git 筛选归档”中新增提交关键字模糊筛选（匹配提交标题、正文与哈希，支持空格分隔多词），并将提交选择改为单列分页列表，支持“全选本页”“全选全部筛选结果”“反选本页”和“仅看已选”复核。",
+      "id": "zip-git-direct-export",
+      "summary": "在“工具 → ZIP 文本归档 → Git 筛选归档”的预览下方新增“输出方式”切换，支持“加密 TXT 分片”与“直接导出文件”；选择直接导出时无需输入分片上限和密码，按原相对路径直接导出当前磁盘文件，同名目录自动编号不覆盖。",
       "guideIds": [
         "zip-archive-git"
       ]
     },
     {
-      "id": "portable-tool-backup",
-      "summary": "完整加密备份保留已安装的工具、偏好、收藏、工具源和加密凭据。工具分享包只包含程序。新版资料库升级到第 17 版，旧版无法直接打开升级后的资料。",
+      "id": "dir-diff-and-git-tree",
+      "summary": "新增内置工具“目录对比与 Git”，支持只读对比两个本地目录的文件树与内容差异（统一/分栏视图、hunk 折叠、词级高亮与 .diff/Markdown/CSV 导出），以及按文件树查看 Git 目录每个文件的最后提交日期与工作区状态；同步升级“配置对比”共用新差异引擎与分栏/折叠视图。",
       "guideIds": [
-        "full-backup"
+        "dir-diff",
+        "local-productivity-tools"
       ]
     }
   ],
@@ -163,6 +121,29 @@
         ],
         "result": "passed",
         "evidence": "在 Vitest 与 Docker Linux 隔离桌面中验证读取分支、提交关键字（标题/正文/哈希多词 AND）模糊筛选、单列分页、跨页批量选择、仅看已选复核、深浅主题、850px 窄窗布局及按当前磁盘文件归档还原。"
+      },
+      {
+        "guideId": "dir-diff",
+        "stepIds": [
+          "compare-dirs",
+          "inspect-diff",
+          "git-tree"
+        ],
+        "result": "passed",
+        "evidence": "在 Vitest（tests/dir-diff.test.ts）与 Docker Linux 隔离桌面（tests/e2e/tools-and-marketplace.spec.ts）中验证双目录差异扫描、忽略噪声/.gitignore/换行与空白归一化、UTF-8/GB18030 解码、二进制与超大文件保护、符号链接跳过、Unified/Split 视图切换、.diff/Markdown/CSV 导出及资料目录外写保护，以及 Git 仓库根与子目录提交日期树、文件夹汇总、工作区未提交/已删除/未跟踪状态、分支快照切换、浅克隆提示与深浅窄窗布局。"
+      },
+      {
+        "guideId": "local-productivity-tools",
+        "stepIds": [
+          "open",
+          "compare",
+          "json",
+          "time",
+          "text",
+          "table"
+        ],
+        "result": "passed",
+        "evidence": "在 Vitest 与 Docker Linux 隔离桌面（tests/e2e/tools-and-marketplace.spec.ts）中验证配置对比新 Myers 引擎（5000 行大文本、hunk 折叠、词级高亮与 Unified/Split 切换）、五款内置纯前端工具离线包导出及动作总线回归。"
       }
     ],
     "knownGaps": [

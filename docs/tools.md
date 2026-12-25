@@ -36,11 +36,19 @@ worker 向主进程登记本次创建的目录或文件，异常退出后清理�
 
 以下工具均为纯前端本地处理，不需要主进程控制器；输入不写入台账或备份：
 
-- `tools/config-diff/`：文本、JSON、`.env` 对比；JSON 递归排序后比较，`.env` 忽略注释和空行。
+- `tools/config-diff/`：文本、JSON、`.env` 对比；共用纯前端 Myers 差异引擎与统一／分栏 hunk 视图，JSON 递归排序后比较，`.env` 忽略注释和空行。
 - `tools/data-format/`：JSON 格式化、压缩、递归键排序、简单路径提取及字符串转义。
 - `tools/time-cron/`：秒／毫秒时间戳和日期转换、相对时间、五段 Cron 解释及本机时区执行预测。
 - `tools/text-transform/`：清理、去重、数字感知排序、前后缀、列提取、正则提取替换及行合并。
 - `tools/table-data/`：CSV 与 JSON 双向转换，支持逗号、制表符、分号、表头、引号和字段内换行。
+
+## 目录对比与 Git
+
+位于 `tools/dir-diff/`，采用 `main/controller.ts` + `main/worker.ts` + `main/preferences.ts` 结构（不进入纯前端离线导出包列表，也不向动作总线暴露任意本地目录扫描，见 [ADR 0024](adr/0024-separate-native-dir-diff-tool-and-read-only-boundary.md)）：
+
+- `main/dir-compare.ts`、`main/ignore.ts`：只读对比两个本地目录，默认忽略常见噪声目录、可选 `.gitignore` 与自定义规则、扫描阶段支持换行符与空白归一化判等、UTF-8／GB18030 自动识别、二进制与大文件保护、跳过符号链接，按需计算文件 diff 并支持导出 `.diff`／Markdown／CSV。
+- `main/git-tree.ts`：只读查询本地 Git 目录（支持仓库根或子目录）并切换本地／远程分支，单遍流式读取每个文件的最后提交日期（Committer Date），文件夹节点汇总已跟踪后代最新日期，当前检出 `HEAD` 下标注未提交修改、已删除与未跟踪状态，支持导出 CSV／Markdown。
+- `main/controller.ts`：持有任务状态、文件 diff 缓存、可取消 worker 句柄及 `dirDiffSettings` 偏好持久化校验。
 
 ## ZIP 文本归档
 

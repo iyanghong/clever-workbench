@@ -9,7 +9,13 @@ import * as yazl from 'yazl';
 import { createReadStream } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { runToolWorker } from '../electron/tools/runner';
-import { encryptPath, decryptPath, decodePart } from '../tools/zip-text/main/zip-archive';
+import {
+  encryptPath,
+  decryptPath,
+  decodePart,
+  exportSelectedFiles,
+  previewExportOutput,
+} from '../tools/zip-text/main/zip-archive';
 import {
   clipboardReader,
   storePart,
@@ -732,6 +738,123 @@ test('后台控制器拒绝重入，成功与失败都完成生命周期，工�
   expect(tool.snapshot().busy).toBe(false);
   expect(tool.snapshot().error).toContain('密码错误');
   await tool.dispose();
+});
+
+test('Git 筛选支持免密码直接按原目录结构导出当前磁盘文件，同名自动编号且变化后拒绝旧预览', async () => {
+  const root = await temporary();
+  const repo = path.join(root, 'demo-repo');
+  const exportOut = path.join(root, 'exports');
+  const worker = path.join(root, 'zip-worker.cjs');
+  await fs.mkdir(path.join(repo, 'src', 'nested'), { recursive: true });
+  await fs.mkdir(exportOut, { recursive: true });
+  await build({
+    entryPoints: ['tools/zip-text/main/worker.ts'],
+    outfile: worker,
+    bundle: true,
+    platform: 'node',
+    format: 'cjs',
+    target: 'node24',
+  });
+  const git = (...args: string[]) =>
+    execFileSync('git', ['-C', repo, ...args], { encoding: 'utf8' }).trim();
+  git('init', '-b', 'main');
+  git('config', 'user.name', 'Exporter');
+  git('config', 'user.email', 'exporter@example.invalid');
+  await fs.writeFile(path.join(repo, 'src', 'nested', 'app.ts'), 'export const v = 1;\n');
+  await fs.writeFile(path.join(repo, 'removed.txt'), 'will be deleted\n');
+  await fs.writeFile(path.join(repo, 'untouched.txt'), 'not selected\n');
+  git('add', 'src/nested/app.ts', 'removed.txt');
+  git('commit', '-m', '初始变更');
+  const sha = git('rev-parse', 'HEAD');
+  git('add', 'untouched.txt');
+  git('commit', '-m', '其他提交');
+  // Uncommitted edit + deleted file on disk
+  await fs.writeFile(path.join(repo, 'src', 'nested', 'app.ts'), 'export const v = 2;\n');
+  await fs.rm(path.join(repo, 'removed.txt'));
+
+  const store = new Store(path.join(root, 'data'));
+  stores.push(store);
+  const tool = new ZipTextTool(store, worker);
+  const settings = { source: repo, outputDir: exportOut, partSizeMB: 50 };
+  try {
+    // Must preview before exporting
+    expect(() => tool.command({ type: 'git.export', settings, commits: [sha] })).toThrow('请先预览');
+
+    const previewPath1 = await tool.command({
+      type: 'git.export.previewOutput',
+      source: repo,
+      outputDir: exportOut,
+    });
+    expect(previewPath1.exportOutputPreview).toBe(
+      path.join(await fs.realpath(exportOut), 'demo-repo-export'),
+    );
+
+    tool.command({ type: 'git.preview', source: repo, commits: [sha] });
+    await tool.whenIdle();
+    expect(tool.snapshot().preview).toMatchObject({
+      available: ['src/nested/app.ts'],
+      missing: ['removed.txt'],
+    });
+
+    // First direct export without password
+    tool.command({ type: 'git.export', settings, commits: [sha] });
+    await tool.whenIdle();
+    const first = tool.snapshot();
+    expect(first.error).toBe('');
+    expect(first.output).toBe(path.join(await fs.realpath(exportOut), 'demo-repo-export'));
+    expect(await fs.readFile(path.join(first.output, 'src', 'nested', 'app.ts'), 'utf8')).toBe(
+      'export const v = 2;\n',
+    );
+    await expect(fs.access(path.join(first.output, 'removed.txt'))).rejects.toThrow();
+    await expect(fs.access(path.join(first.output, 'untouched.txt'))).rejects.toThrow();
+
+    // Preview predicts auto-numbered directory; second export preserves first untouched
+    const previewPath2 = await tool.command({
+      type: 'git.export.previewOutput',
+      source: repo,
+      outputDir: exportOut,
+    });
+    expect(previewPath2.exportOutputPreview).toBe(
+      path.join(await fs.realpath(exportOut), 'demo-repo-export (2)'),
+    );
+    await fs.writeFile(path.join(first.output, 'marker.txt'), 'keep me');
+    tool.command({ type: 'git.export', settings, commits: [sha] });
+    await tool.whenIdle();
+    const second = tool.snapshot();
+    expect(second.error).toBe('');
+    expect(second.output).toBe(path.join(await fs.realpath(exportOut), 'demo-repo-export (2)'));
+    expect(await fs.readFile(path.join(first.output, 'marker.txt'), 'utf8')).toBe('keep me');
+    expect(await fs.readFile(path.join(second.output, 'src', 'nested', 'app.ts'), 'utf8')).toBe(
+      'export const v = 2;\n',
+    );
+
+    // Default outputDir empty exports alongside repository
+    const defaultPreview = await previewExportOutput(repo, '');
+    expect(defaultPreview).toBe(path.join(await fs.realpath(root), 'demo-repo-export'));
+    const alongside = await exportSelectedFiles(repo, '', ['src/nested/app.ts']);
+    expect(alongside).toBe(defaultPreview);
+    expect(await fs.readFile(path.join(alongside, 'src', 'nested', 'app.ts'), 'utf8')).toBe(
+      'export const v = 2;\n',
+    );
+
+    // File range drift after preview is rejected cleanly
+    await fs.writeFile(path.join(repo, 'removed.txt'), 'reappeared');
+    tool.command({ type: 'git.export', settings, commits: [sha] });
+    await tool.whenIdle();
+    expect(tool.snapshot().error).toContain('文件范围已变化');
+
+    // Symlink inside selected paths is rejected without leaving partial export directory
+    if (process.platform !== 'win32') {
+      await fs.rm(path.join(repo, 'removed.txt'));
+      await fs.symlink(path.join(repo, 'untouched.txt'), path.join(repo, 'link.txt'));
+      await expect(exportSelectedFiles(repo, exportOut, ['link.txt'])).rejects.toThrow('符号链接');
+      await expect(
+        fs.access(path.join(await fs.realpath(exportOut), 'demo-repo-export (3)')),
+      ).rejects.toThrow();
+    }
+  } finally {
+    await tool.dispose();
+  }
 });
 
 test.skipIf(!process.env.ZIP_TOOL_REFERENCE || !process.env.ZIP_TOOL_PYTHON)(

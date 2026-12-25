@@ -1,12 +1,13 @@
 import { parentPort, workerData } from 'node:worker_threads';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { decryptPath, encryptPath, type Report, type Own } from './zip-archive';
+import { decryptPath, encryptPath, exportSelectedFiles, type Report, type Own } from './zip-archive';
 import { gitBranches, gitCommits, gitPreview } from './git-files';
 import { clipboardChunks, storePart } from './clipboard-parts';
 import type { GitFilter, GitPreview, TextPart, ZipSettings } from '../contract';
 export type ZipWork =
   | { type: 'pack'; settings: ZipSettings; password: string; preview?: GitPreview }
+  | { type: 'export'; settings: ZipSettings; preview: GitPreview }
   | { type: 'restore'; settings: ZipSettings; password: string }
   | { type: 'capture'; target: string }
   | {
@@ -44,6 +45,16 @@ export async function executeZipWork(
         report,
         own,
       );
+    }
+    case 'export': {
+      const { settings, preview } = work;
+      const latest = await gitPreview(settings.source, preview.commits);
+      if (
+        JSON.stringify([latest.available, latest.missing]) !==
+        JSON.stringify([preview.available, preview.missing])
+      )
+        throw new Error('文件范围已变化，请重新预览并确认后再导出。');
+      return exportSelectedFiles(settings.source, settings.outputDir, preview.available, report, own);
     }
     case 'restore':
       return decryptPath(work.settings.source, work.password, work.settings.outputDir, report, own);
