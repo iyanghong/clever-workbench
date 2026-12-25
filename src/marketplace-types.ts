@@ -1,4 +1,6 @@
 export type ActionSchema = {
+  default?: unknown;
+  examples?: unknown[];
   type: 'object' | 'string' | 'boolean' | 'integer' | 'number' | 'array' | 'null';
   description?: string;
   properties?: Record<string, ActionSchema>;
@@ -20,6 +22,8 @@ export type ActionSummary = {
   effect: 'read' | 'write';
 };
 export type ToolAction = ActionSummary & {
+  tags?: string[];
+  agentHint?: string;
   description: string;
   inputSchema: ActionSchema;
   outputSchema?: ActionSchema;
@@ -33,7 +37,7 @@ export type ToolManifest = {
   author: string;
   icon?: string;
   tags: string[];
-  sdkVersion: 1;
+  sdkVersion: 1 | 2;
   minAppVersion?: string;
   entry: string;
   actionsEntry?: string;
@@ -197,6 +201,7 @@ export type ActionFilter = Partial<
 >;
 export type ActionInput = Record<string, unknown>;
 export type ActionDestination = {
+  section?: 'knowledge-import';
   module: 'home' | 'tasks' | 'documents' | 'ledger' | 'tools';
   objectId?: string;
   toolLaunch?: ActionInput;
@@ -206,6 +211,7 @@ export type ActionMessage = { token: string } & (
   | { kind: 'navigate'; destination: ActionDestination }
   | {
       kind: 'confirm';
+      mcp?: boolean;
       title: string;
       chain: string[];
       subject: string;
@@ -237,6 +243,11 @@ export type ToolActionContext = {
   storage: ToolStorage;
 };
 export type ToolSDK = {
+  agent?: {
+    publish: (data: ActionInput) => Promise<void>;
+    draft: (prompt: string) => Promise<void>;
+    onApply: (fn: (input: ActionInput) => void) => () => void;
+  };
   tool: ToolInfo;
   theme: { get(): ToolTheme; onChange(callback: (theme: ToolTheme) => void): () => void };
   launch: { get(): ActionInput; onLaunch(callback: (input: ActionInput) => void): () => void };

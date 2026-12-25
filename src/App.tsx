@@ -4,6 +4,7 @@ import { openDialogSelector } from './shared/modal-state';
 import { GuidanceProvider } from './features/guidance/Guidance';
 import { guidanceTarget } from './guidance/registry';
 import { requireSavedRecord } from './shared/new-record';
+import type { FlushHandler } from './types';
 import type { CreationContext } from './app/actions';
 import { QuickCreate } from './app/QuickCreate';
 import { ActionBridge } from './features/tools/ActionBridge';
@@ -13,6 +14,7 @@ import { GlobalSearch } from './features/search/GlobalSearch';
 import { VaultControl } from './features/vault/VaultProvider';
 import { modules, type Route } from './app/modules';
 import { UpdateBadge, useAppUpdate } from './features/settings/AppUpdate';
+import { ImportPanelProvider } from './features/ledger/ImportAssistant';
 import { AgentPanel, type AgentPanelLaunchRequest } from './features/agent/AgentPanel';
 import { AgentLauncherProvider, type AgentLaunchOptions } from './features/agent/AgentLauncher';
 import { cleanIpcError } from './shared/ipc-error';
@@ -72,8 +74,8 @@ export function App() {
       unsub();
     };
   }, []);
-  const save = useRef<() => Promise<void>>(async () => {});
-  const registerFlush = useCallback((handler: () => Promise<void>) => {
+  const save = useRef<FlushHandler>(async () => {});
+  const registerFlush = useCallback((handler: FlushHandler) => {
     save.current = handler;
     return () => {
       if (save.current === handler) save.current = async () => {};
@@ -81,9 +83,9 @@ export function App() {
   }, []);
   useEffect(
     () =>
-      window.desktop.onFlush(async () => {
+      window.desktop.onFlush(async (reason) => {
         await requireSavedRecord();
-        await save.current();
+        await save.current(reason);
       }),
     [],
   );
@@ -164,7 +166,7 @@ export function App() {
     try {
       // Automatic guidance must never trigger the discard confirmation of a newly opened form.
       if (installingRef.current || document.querySelector(openDialogSelector)) return false;
-      await save.current();
+      await save.current('guidance');
       return (
         expected === generation.current &&
         !installingRef.current &&
@@ -277,40 +279,42 @@ export function App() {
             />
           </GlobalSearch>
           <KnowledgeRecovery key={'restore-'+dataVersion} navigate={navigate}/>
-          <div className="workspace-body">
-            <Suspense
-              key={`${dataVersion}:${pageVersion}`}
-              fallback={
-                <main className="main module-loading" role="status">
-                  正在打开…
-                </main>
-              }
-            >
-              <Page
-                route={route}
-                navigate={navigate}
-                registerFlush={registerFlush}
-                setContext={setContext}
+          <ImportPanelProvider open={agentOpen} setOpen={setAgentOpen}>
+            <div className="workspace-body">
+              <Suspense
+                key={`${dataVersion}:${pageVersion}`}
+                fallback={
+                  <main className="main module-loading" role="status">
+                    正在打开…
+                  </main>
+                }
+              >
+                <Page
+                  route={route}
+                  navigate={navigate}
+                  registerFlush={registerFlush}
+                  setContext={setContext}
+                />
+              </Suspense>
+              <AgentPanel
+                key={dataVersion}
+                open={agentOpen}
+                onClose={() => {
+                  setAgentOpen(false);
+                  requestAnimationFrame(()=>document
+                    .querySelector<HTMLButtonElement>('button[aria-label="切换工作台 Agent"]')
+                    ?.focus({preventScroll:true}));
+                }}
+                pageContext={contextReady ? (context.pageObject ?? null) : null}
+                launchRequest={agentLaunch}
+                onLaunchHandled={(id) =>
+                  setAgentLaunch((cur) => (cur?.id === id ? null : cur))
+                }
+                onNavigate={navigate}
+                onOpenSettings={() => void navigate({ module: 'settings', section: 'agent' })}
               />
-            </Suspense>
-            <AgentPanel
-              key={dataVersion}
-              open={agentOpen}
-              onClose={() => {
-                setAgentOpen(false);
-                requestAnimationFrame(()=>document
-                  .querySelector<HTMLButtonElement>('button[aria-label="切换工作台 Agent"]')
-                  ?.focus({preventScroll:true}));
-              }}
-              pageContext={contextReady ? (context.pageObject ?? null) : null}
-              launchRequest={agentLaunch}
-              onLaunchHandled={(id) =>
-                setAgentLaunch((cur) => (cur?.id === id ? null : cur))
-              }
-              onNavigate={navigate}
-              onOpenSettings={() => void navigate({ module: 'settings', section: 'agent' })}
-            />
-          </div>
+            </div>
+          </ImportPanelProvider>
         </Layout>
         {notice && (
           <div className="toast" role="status">

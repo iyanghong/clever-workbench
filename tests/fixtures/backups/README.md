@@ -16,3 +16,12 @@
 | --- | --- | --- |
 | `knowledge-v14.cwb` | `fd7d946e6e1d612e881d32b411f9340d7e8dce4c` | `81194c9f746cee92c07768e7ce68593e28ca9b19585a6c1f5daad0310bedc17b` |
 | `knowledge-v15.cwb` | `f5c3e391cc1272e9d6101b076b443c32fbd97ed3` | `f89a4cd94365d981c07d84b97efdfe9847ead6dd5ac233de0b93896bfbd4227f` |
+
+## Agent 协议迁移样本
+
+在各历史提交的空资料目录使用当时的 Store、Vault 与 Backups 创建一个合成系统「版本迁移验证16」或「版本迁移验证17」，恢复密码为 `kb-migration-fixture-only`。此两份备份用来验证新增能力字段缺失时仍能恢复。
+
+| 文件 | 生成代码的提交 | SHA-256 |
+| --- | --- | --- |
+| `agent-v16.cwb` | `bbc32a184e5dcbdb202d96e4af7184719fbb2dbe` | `8c5d8f1206d1c622b0d13002a518c6da3989451e79a23b3e98080f0111b7eeb4` |
+| `agent-v17.cwb` | `f5f9642b86890569d35160a4a69ed08d1c22dafd` | `7a45f9512ff985e8a2b754269ceb76efcd96408a0cb8bd32d112c1e5a60324b1` |

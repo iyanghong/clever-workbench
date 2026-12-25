@@ -113,6 +113,7 @@ export type Command =
   | { type: 'task.create'; draft: Draft; consumeDraft?: boolean }
   | {
       type: 'task.edit';
+      complete?: boolean;
       tagIds?: string[];
       dueAt?: import('./task-time').TaskTime | null;
       urgentAt?: import('./task-time').TaskTime | null;
@@ -167,6 +168,7 @@ export type BackupInfo = {
   accounts: number;
   secrets: number;
 };
+export type FlushHandler = (reason?: 'automatic-backup' | 'guidance') => Promise<void>;
 export interface DesktopAPI {
   localLedgerImport: import('./ledger-import-types').LocalLedgerImportAPI;
   guidanceAvailability(): Promise<import('./guidance/types').GuidanceAvailability>;
@@ -250,7 +252,7 @@ export interface DesktopAPI {
   backupDirectory(): Promise<Snapshot | null>;
   copyText(value: string): Promise<void>;
   openExternal(url: string): Promise<void>;
-  onFlush(handler: () => Promise<void>): () => void;
+  onFlush(handler: FlushHandler): () => void;
   onNativeCommand(handler: (command: string) => void): () => void;
 }
 declare global {

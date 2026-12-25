@@ -1101,7 +1101,7 @@ test('外部工具沙箱：离线 iframe 权限与外观、文件与剪贴板限
       const samplePreview = await importPackageDialog(
         app,
         page,
-        path.resolve('marketplace/packages/' + id + '-1.0.0.cwbtool'),
+        path.resolve('marketplace/packages/' + id + '-1.1.0.cwbtool'),
       );
       await samplePreview.getByRole('button', { name: '确认安装' }).click();
       await page.getByRole('button', { name: title, exact: true }).click();
@@ -1461,6 +1461,16 @@ test('外部工具集成：Git 广场离线互调与确认建档、五款内置�
       payload: { exp: 1 },
       expired: true,
     });
+    const pooled = () =>
+      app.evaluate(({ BrowserWindow }) =>
+        BrowserWindow.getAllWindows()
+          .filter((w) => !w.isVisible())
+          .map((w) => w.id),
+      );
+    const first = await pooled();
+    expect(first.length).toBeGreaterThan(0);
+    expect(await call('jwt-codec.decode-jwt', { token })).toMatchObject({ payload: { exp: 1 } });
+    expect(await pooled()).toEqual(first);
     const regex = { pattern: '(\\w+)=(\\d+)', text: 'a=1 b=2' };
     expect(await call('regex-tester.match', regex)).toMatchObject([
       { value: 'a=1', groups: ['a', '1'] },
@@ -1643,8 +1653,8 @@ test('工具源连接缓存与离线浏览、302 跳转去授权，以及私有�
         if (
           ![
             '/registry.json',
-            '/packages/jwt-codec-1.0.0.cwbtool',
-            '/packages/regex-tester-1.0.0.cwbtool',
+            '/packages/jwt-codec-1.1.0.cwbtool',
+            '/packages/regex-tester-1.1.0.cwbtool',
           ].includes(req.url!)
         ) {
           res.writeHead(404);
@@ -1717,7 +1727,7 @@ test('工具源连接缓存与离线浏览、302 跳转去授权，以及私有�
     const download = trackServer(
       createServer(async (req, res) => {
         anonymous.push(req.headers.authorization ?? '');
-        res.end(await fs.readFile('marketplace/packages/jwt-codec-1.0.0.cwbtool'));
+        res.end(await fs.readFile('marketplace/packages/jwt-codec-1.1.0.cwbtool'));
       }),
     );
     download.listen(0, '127.0.0.1');
@@ -2344,7 +2354,7 @@ isolatedTest(
         res.end();
         return;
       }
-      if (!['/registry.json', '/packages/jwt-codec-1.0.0.cwbtool'].includes(req.url!)) {
+      if (!['/registry.json', '/packages/jwt-codec-1.1.0.cwbtool'].includes(req.url!)) {
         res.writeHead(404);
         res.end();
         return;

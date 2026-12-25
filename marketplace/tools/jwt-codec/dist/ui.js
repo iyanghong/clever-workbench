@@ -157,3 +157,15 @@ el('note').onclick = async () => {
     el('note').disabled = false;
   }
 };
+
+const publishContext = () =>
+  sdk.agent?.publish({ mode: mode.value, length: input.value.length }).catch(() => {});
+document.addEventListener('input', publishContext);
+document.addEventListener('change', publishContext);
+sdk.agent?.onApply((value) => {
+  if (value.mode !== undefined) mode.value = value.mode;
+  if (value.input !== undefined) input.value = value.input;
+  input.dispatchEvent(new Event('input'));
+  publishContext();
+});
+publishContext();

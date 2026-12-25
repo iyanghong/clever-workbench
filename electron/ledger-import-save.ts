@@ -1,3 +1,4 @@
+import { inspectCredentials } from './knowledge/sensitive';
 import { importTargets } from '../src/ledger-import-matches';
 import { completeCandidateUrls } from '../src/ledger-import-url';
 import { targetRevision } from './ledger-import-advice';
@@ -5,9 +6,10 @@ import { updateFromCandidate } from './ledger-import-update';
 import { randomUUID } from 'node:crypto';
 import type { Store } from './store';
 import { WorkspaceLedger } from './ledger-workspace';
-import { ledgerFields } from './ledger-details';
+import { ledgerFields, saveDocumentRefs, documentIds } from './ledger-details';
 import {
   ledgerImportKinds,
+  importAccounts,
   type ImportCandidate,
   type ImportReference,
   type LedgerImportKind,
@@ -15,7 +17,10 @@ import {
 import { importCandidateProblems } from '../src/ledger-import-review';
 import { ledgerColumnAliases } from '../src/ledger-columns';
 
-export type PreparedLedgerImport = {
+export type PreparedLedgerImport = Pick<
+  import('../src/ledger-import-types').LedgerImportCommit,
+  'newEnvironments' | 'linkDocumentIds' | 'operationDocumentId'
+> & {
   id: string;
   systemId: string;
   kind: LedgerImportKind | 'all';
@@ -41,6 +46,35 @@ export function validateLedgerImport(input: PreparedLedgerImport) {
     input.candidates.length > 1000
   )
     throw new Error('导入批次格式无效，最多支持 1000 条候选。');
+  if (
+    input.newEnvironments !== undefined &&
+    (!Array.isArray(input.newEnvironments) ||
+      input.newEnvironments.length > 100 ||
+      input.newEnvironments.some(
+        (e) =>
+          !e ||
+          typeof e.tempId !== 'string' ||
+          !/^new:[a-zA-Z0-9-]{1,80}$/.test(e.tempId) ||
+          typeof e.name !== 'string' ||
+          !e.name.trim() ||
+          e.name.length > 1000,
+      ) ||
+      new Set(input.newEnvironments.map((e) => e.tempId)).size !== input.newEnvironments.length)
+  )
+    throw Error('待建环境名称或标识无效。');
+  if (
+    input.linkDocumentIds !== undefined &&
+    (!Array.isArray(input.linkDocumentIds) ||
+      input.linkDocumentIds.length > 20 ||
+      input.linkDocumentIds.some((id) => typeof id !== 'string' || !id || id.length > 100) ||
+      new Set(input.linkDocumentIds).size !== input.linkDocumentIds.length)
+  )
+    throw Error('来源文档选择无效。');
+  if (
+    input.operationDocumentId != null &&
+    !input.linkDocumentIds?.includes(input.operationDocumentId)
+  )
+    throw Error('请从所选来源中指定运维文档。');
   const ids = new Set<string>();
   const identity = (value: unknown) => {
     string(value, 100);
@@ -164,8 +198,9 @@ export function validateLedgerImport(input: PreparedLedgerImport) {
     !Array.isArray(input.sensitiveValues)
   )
     throw new Error('密码暂存格式无效。');
+  const accounts = new Set(input.candidates.flatMap(importAccounts).map((a) => a.id));
   for (const [id, password] of Object.entries(input.passwords)) {
-    if (!ids.has(id)) throw new Error('密码缺少对应账号。');
+    if (!accounts.has(id)) throw new Error('密码缺少对应账号。');
     string(password, 256_000);
   }
   const secrets = [...input.sensitiveValues, ...Object.values(input.passwords)];
@@ -174,8 +209,19 @@ export function validateLedgerImport(input: PreparedLedgerImport) {
     secrets.some((value) => typeof value !== 'string' || value.length > 256_000)
   )
     throw new Error('敏感内容暂存过多。');
+  const rejectCredential = (value: string) => {
+    const findings = inspectCredentials([value]);
+    if (findings.some((hit) => hit.endsWith('地址内嵌凭据')))
+      throw Error('地址中不能内嵌密码或密钥，请改用专门的账号密码字段。');
+    if (
+      findings.some((hit) => !hit.endsWith('敏感列头')) ||
+      /\b(?:sk-[\w-]{12,}|gh[pousr]_[a-z0-9]{20,}|eyJ[\w-]{6,}\.[\w-]+\.[\w-]+)/i.test(value)
+    )
+      throw Error('普通字段包含疑似凭据，请移除并改用密码字段。');
+  };
   const ordinary = (value: unknown): void => {
     if (typeof value === 'string') {
+      rejectCredential(value);
       if (
         secrets.some(
           (secret) => secret && (secret.length >= 4 || value === secret) && value.includes(secret),
@@ -190,11 +236,31 @@ export function validateLedgerImport(input: PreparedLedgerImport) {
       .filter((value) => value.startsWith('field:') && value !== 'field:用途')
       .map((value) => value.slice(6)),
   );
+  ordinary(input.newEnvironments?.map((e) => e.name));
   for (const candidate of input.candidates.filter((item) => item.selected)) {
-    ordinary(candidate.notes);
-    candidate.accounts.forEach((account) => ordinary(account.notes));
-    for (const [key, value] of Object.entries(candidate.fields))
+    ordinary([
+      candidate.name,
+      candidate.notes,
+      candidate.tags,
+      candidate.address,
+      candidate.repository,
+      candidate.frequency,
+      candidate.connections.map((c) => [c.address, c.label, c.role]),
+      candidate.addresses.map((a) => [a.label, a.url]),
+      candidate.accounts.map((a) => a.name),
+      Object.keys(candidate.fields),
+    ]);
+    rejectCredential(candidate.username);
+    candidate.accounts.forEach((account) => {
+      ordinary(account.notes);
+      rejectCredential(account.username);
+    });
+    for (const [key, value] of Object.entries(candidate.fields)) {
       if (!structuredFields.has(key)) ordinary(value);
+      else rejectCredential(value);
+      if (value && inspectCredentials([key + ': ' + value]).length)
+        throw Error('附加资料含有疑似凭据，请移除。');
+    }
     for (const value of [
       candidate.address,
       candidate.repository,
@@ -217,7 +283,32 @@ export function saveLedgerImport(
   input: PreparedLedgerImport,
   writePassword: (id: string, password: string) => void,
 ) {
-  const candidates = input.candidates.map(completeCandidateUrls);
+  store.ledger.system(input.systemId);
+  const mapping = new Map<string, string>();
+  for (const { tempId, name } of input.newEnvironments ?? []) {
+    mapping.set(
+      tempId,
+      store.ledger.saveEnvironment(
+        { type: 'environment.save', systemId: input.systemId, name },
+        Date.now(),
+      ),
+    );
+  }
+  const links = input.linkDocumentIds ?? [];
+  for (const id of links) {
+    const doc = store.document(id);
+    if (doc.deletedAt || doc.missingAt || (doc.systemId && doc.systemId !== input.systemId))
+      throw Error('只可引用本系统或通用的可用文档。');
+    store.knowledge.file(id);
+  }
+  const operationDocument =
+    input.operationDocumentId === undefined && links.length === 1
+      ? links[0]
+      : input.operationDocumentId;
+  const candidates = input.candidates.map(completeCandidateUrls).map((c) => ({
+    ...c,
+    environmentIds: c.environmentIds?.map((id) => mapping.get(id) ?? id) ?? null,
+  }));
   const selected = candidates.filter((candidate) => candidate.selected);
   const snapshot = store.snapshot();
   store.ledger.system(input.systemId);
@@ -296,6 +387,8 @@ export function saveLedgerImport(
   const create = (candidate: ImportCandidate): string => {
     const completed = created.get(candidate.id);
     if (completed) return completed;
+    if (visiting.has(candidate.id)) throw new Error('候选存在循环关联，请修正。');
+    visiting.add(candidate.id);
     if (candidate.update) {
       const id = updateFromCandidate(
         store,
@@ -303,12 +396,25 @@ export function saveLedgerImport(
         input.systemId,
         candidate,
         targets.get(candidate.update.targetId)!,
+        (ref) => resolve(ref, ['server']),
       );
+      for (const value of importAccounts(candidate)) {
+        const access = candidate.kind === 'access';
+        const owner = access ? store.ledger.accessEntries.get(id) : store.ledger.resource(id);
+        account(
+          {
+            environmentId: owner.environmentId,
+            resourceId: access ? null : id,
+            accessId: access ? id : null,
+          },
+          value,
+          false,
+        );
+      }
       created.set(candidate.id, id);
+      visiting.delete(candidate.id);
       return id;
     }
-    if (visiting.has(candidate.id)) throw new Error('候选存在循环关联，请修正。');
-    visiting.add(candidate.id);
     const environmentIds = candidate.environmentIds!;
     const environmentId = environmentIds[0] ?? null;
     let id: string;
@@ -428,7 +534,22 @@ export function saveLedgerImport(
     visiting.delete(candidate.id);
     return id;
   };
-  for (const candidate of selected) create(candidate);
+  for (const candidate of selected) {
+    const id = create(candidate);
+    if (!links.length) continue;
+    if (candidate.kind === 'service' || candidate.kind === 'node') {
+      const existing = documentIds(store.db, candidate.kind, id);
+      saveDocumentRefs(store.db, candidate.kind, id, input.systemId, [
+        ...new Set([...existing, ...links]),
+      ]);
+    } else if (operationDocument && ['job', 'backup'].includes(candidate.kind)) {
+      store.db
+        .prepare(
+          'UPDATE operations SET documentId=? WHERE id=? AND systemId=? AND documentId IS NULL',
+        )
+        .run(operationDocument, id, input.systemId);
+    }
+  }
   const first = created.get(selected[0].id)!;
   store.db
     .prepare('INSERT INTO ledger_batches VALUES(?,?,?)')

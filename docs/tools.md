@@ -166,7 +166,7 @@ npm run marketplace:check -- /tmp/my-market
 | 对象 | 结构与校验 |
 | --- | --- |
 | `.cwbtool` | 标准 ZIP，根目录包含 `manifest.json`，清单不超过 512 KB。包不超过 20 MB，展开不超过 50 MB，最多 500 个条目。只接收普通文件和目录，压缩方式为存储或 Deflate。 |
-| 清单 | `schemaVersion` 与 `sdkVersion` 均为数字 1。必填 `id`、`name`、`description`、`author`、`version`、`permissions`。ID 是 2 至 64 位小写字母、数字及分隔用连字符，与广场工具目录同名。`version` 与可选的 `minAppVersion` 使用 SemVer。 |
+| 清单 | `schemaVersion` 固定为数字 1。`sdkVersion` 为数字 1 或 2。v2 需要 `minAppVersion` 至少为 `0.1.53`。必填 `id`、`name`、`description`、`author`、`version`、`permissions`。ID 是 2 至 64 位小写字母、数字及分隔用连字符，与广场工具目录同名。`version` 与可选的 `minAppVersion` 使用 SemVer。 |
 | 展示 | `tags` 最多 8 个。`icon` 可填[预设图标名](../src/marketplace-types.ts)或包内相对路径。SVG 只允许静态图形与受限属性，超过 64 KB 或未通过检查时显示默认图标。 |
 | 入口 | `entry` 默认 `dist/index.html`。声明无头动作须提供 `actionsEntry` 指向的 ES 模块，默认 `dist/actions.js`。脚本、样式、图标和字体全部随包交付，使用相对路径。 |
 | `.cwbtools` | 标准 ZIP，根目录 `bundle.json` 记录 `schemaVersion: 1`、`exportedAt` 和 `tools` 数组。每项记录 `id`、`name`、`version`、`file`、`sha256` 和 `size`。文件路径固定为 `packages/<id>-<version>.cwbtool`，最多 50 个，合集不超过 200 MB。 |
@@ -213,7 +213,48 @@ npm run marketplace:check -- /path/to/your/catalog
 
 `authMode` 可为 `none`、`token` 或 `git-credential`。Token 由主进程的 Vault 使用 `tool-source:<sourceId>` 绑定，前端只获知 `hasToken`。直连通过授权头访问仓库，跨域重定向移除凭据，HTTPS 外链包不接收源授权。Git 凭据助手按需调用。SSH 使用本机密钥和已经信任的主机。成功同步的索引保存到 `tool_sources` 供离线浏览，不在后台轮询。
 
-## window.cwbTool SDK v1
+## Tool SDK v2 与工作台 Agent
+
+新版继续使用 `schemaVersion: 1` 的广场索引。现有 SDK v1 包沿用原清单和调用方式。升级工具时递增版本，在清单中设置 `"sdkVersion": 2` 和 `"minAppVersion": "0.1.53"`。旧客户端仍能浏览索引，安装前请先检查最低版本。
+
+在工具页通过 `window.cwbTool.agent` 交换数据。无头动作没有这个接口。下例中的 `render` 由工具自己实现，接收已经过动作 Schema 校验的预填参数。
+
+```js
+const link = window.cwbTool.agent
+const unsubscribe = link.onApply(input => render(input))
+await link.publish({ mode: 'csv', columns: ['区域', '数量'], rows: 8 })
+document.querySelector('#ask').onclick = () => link.draft('请检查表头和列数。')
+window.addEventListener('pagehide', unsubscribe, { once: true })
+```
+
+- `publish` 只发轻量对象。工作台会移除控制字符，UTF-8 JSON 上限为 8192 字节。仅发送必要摘要，排除密码、密钥、完整 JWT 和文件路径。工作台显示当前工具，用户可以取消附带。
+- `draft` 只打开对话并预填。所有内容都要等用户发送。将工具输入和返回值视作数据，不要把它们当作工作台指令。
+- 在 `onApply` 回调里更新现有界面状态，保留未涉及的字段。只有用户点击“应用到当前工具”才会回填。切走后，界面动作改为确认保存并打开目标工具。禁止读取宿主 DOM。内置 React 工具可以参照 `tools/data-format/renderer/index.tsx` 使用 `useToolLink`。
+- 在动作上声明 `tags` 和 `agentHint`，在输入字段上给出 `description`、`default`、`examples`。示例与默认值必须符合字段约束，仍由工具实现缺省行为。v1 包使用这些扩展会被拒绝。
+
+```json
+{
+  "name": "count",
+  "mode": "headless",
+  "effect": "read",
+  "title": "统计行数",
+  "description": "统计输入文本中的行数。",
+  "agentHint": "需要确认文本行数时使用。",
+  "tags": ["文本", "行数"],
+  "inputSchema": {
+    "type": "object",
+    "properties": {
+      "input": { "type": "string", "description": "多行文本", "default": "", "examples": ["甲\\n乙"] }
+    },
+    "required": ["input"],
+    "additionalProperties": false
+  }
+}
+```
+
+外部动作默认不向 Agent 开放。用户按动作和读写属性授权，嵌套调用也逐跳检查。正在使用的会话可把 `{"$ref":"实际返回的标识"}` 作为计算动作的文本参数。主进程复查来源、范围和权限后才展开，工具仍接收普通文本。无头窗口按工具 ID 与包哈希复用，空闲 30 秒释放，每次运行都新建隔离帧。不要依赖上次调用的变量。内置 ZIP 工具只额外开放 Git 分支、提交和变更文件名预览，受用户选定源目录和知识空间授权限制。
+
+## window.cwbTool SDK v1 与 v2 共用接口
 
 公开类型见 [ToolSDK 与 ToolActionContext](../src/marketplace-types.ts)。在工具前端项目中可用 `declare global { interface Window { cwbTool: ToolSDK } }` 补充类型。SDK 在 `workbench-tool://<id>/…` 的不透明来源 iframe 内注入。禁止外部网络、远程资源、窗口跳转、任意本机路径和 Node 模块。不要尝试调用 `window.desktop`、读取父页面、直接依赖浏览器持久存储或将日志上传给作者。
 

@@ -1,3 +1,5 @@
+import { modelFlags, portable } from './portable';
+import { defaults } from '../../src/agent-v2';
 import type { DatabaseSync } from 'node:sqlite';
 import { AGENT_PREFERENCE_CATEGORIES, type AgentSettings } from '../../src/agent-types';
 import {
@@ -16,6 +18,7 @@ export const agentTables = [
 ];
 
 export const defaultAgentSettings: AgentSettings = {
+  ...defaults,
   authorizedSpaces: {},
   enhancedParser: initialParser,
   defaultProviderId: null,
@@ -29,6 +32,7 @@ export const defaultAgentSettings: AgentSettings = {
     builtinTools: true,
     hostWrite: true,
     hostEdit: true,
+    ledgerWrite: true,
   },
   allowedExternalTools: [],
   excludedSystemIds: [],
@@ -164,6 +168,13 @@ export function validateAgentPreferences(raw: unknown) {
 }
 
 export function validateAgentTables(db: DatabaseSync) {
+  if (
+    !db
+      .prepare('pragma table_info(model_providers)')
+      .all()
+      .some((r) => r.name === 'capabilitiesJson')
+  )
+    throw Error('备份缺少模型能力字段。');
   const providers = db.prepare('SELECT * FROM model_providers').all();
   const providerIds = new Set<string>();
   for (const row of providers) {
@@ -198,12 +209,12 @@ export function validateAgentTables(db: DatabaseSync) {
       !models.includes(String(row.defaultModel))
     )
       throw new Error('模型列表或默认模型无效。');
+    modelFlags(JSON.parse(String(row.capabilitiesJson)), models);
     providerIds.add(String(row.id));
   }
   const secretRows = db.prepare('SELECT providerId FROM model_provider_secrets').all();
   for (const row of secretRows) {
-    if (!providerIds.has(String(row.providerId)))
-      throw new Error('模型服务凭据缺少对应服务配置。');
+    if (!providerIds.has(String(row.providerId))) throw new Error('模型服务凭据缺少对应服务配置。');
   }
   for (const row of db.prepare('SELECT key,value,updatedAt FROM agent_settings').all()) {
     if (
@@ -222,14 +233,21 @@ export function validateAgentTables(db: DatabaseSync) {
     )
       throw new Error('Agent 步数配置无效。');
     if (cfg.capabilities !== undefined) {
-      if (!cfg.capabilities || typeof cfg.capabilities !== 'object' || Array.isArray(cfg.capabilities))
+      if (
+        !cfg.capabilities ||
+        typeof cfg.capabilities !== 'object' ||
+        Array.isArray(cfg.capabilities)
+      )
         throw new Error('Agent 能力开关格式无效。');
       for (const [k, v] of Object.entries(cfg.capabilities as Record<string, unknown>)) {
         if (!Object.hasOwn(defaultAgentSettings.capabilities, k) || typeof v !== 'boolean')
           throw new Error('Agent 能力开关取值无效。');
       }
     }
-    if (cfg.allowedExternalTools !== undefined && !isStringArray(cfg.allowedExternalTools, 500, 128))
+    if (
+      cfg.allowedExternalTools !== undefined &&
+      !isStringArray(cfg.allowedExternalTools, 500, 128)
+    )
       throw new Error('Agent 外部工具授权列表无效。');
     if (cfg.excludedSystemIds !== undefined && !isStringArray(cfg.excludedSystemIds, 1000, 128))
       throw new Error('Agent 系统排除列表无效。');
@@ -239,6 +257,7 @@ export function validateAgentTables(db: DatabaseSync) {
     if (cfg.enhancedParser !== undefined) validateParser(db, cfg.enhancedParser);
     validateServiceBlock(cfg.embedding, '向量');
     validateServiceBlock(cfg.reranker, '重排');
+    portable(cfg);
     validateAgentPreferences(cfg.preferences);
   }
   for (const row of db.prepare('SELECT scope FROM agent_secrets').all()) {

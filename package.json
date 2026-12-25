@@ -1,6 +1,6 @@
 {
   "name": "clever-workbench",
-  "version": "0.1.52",
+  "version": "0.1.53",
   "private": true,
   "description": "个人技术台账、工作任务与方案工作台",
   "type": "module",
@@ -35,6 +35,12 @@
     "directories": {
       "output": "release"
     },
+    "extraResources": [
+      {
+        "from": "scripts/cwb-mcp-stdio.mjs",
+        "to": "cwb-mcp-stdio.mjs"
+      }
+    ],
     "files": [
       "dist/**/*",
       "dist-electron/**/*",

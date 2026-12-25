@@ -2,7 +2,7 @@ import { ipcRenderer } from 'electron';
 
 // This preload belongs to the trusted empty outer document only.
 if (process.isMainFrame)
-  ipcRenderer.once('run-action', (_event, { url, token, name, input }) => {
+  ipcRenderer.on('run-action', (_event, { url, token, name, input }) => {
     const frame = document.createElement('iframe');
     frame.setAttribute('sandbox', 'allow-scripts');
     frame.referrerPolicy = 'no-referrer';
@@ -20,7 +20,8 @@ if (process.isMainFrame)
       port.onmessage = async ({ data }) => {
         if (data?.type === 'result') {
           port.close();
-          ipcRenderer.send('run-complete', data.value, data.error);
+          frame.remove();
+          ipcRenderer.send('run-complete', token, data.value, data.error);
           return;
         }
         if (
@@ -33,7 +34,7 @@ if (process.isMainFrame)
         if (pending >= 32) return port.postMessage({ id, error: '工具请求过多。' });
         pending++;
         try {
-          const value = await ipcRenderer.invoke('run-call', data.method, data.args);
+          const value = await ipcRenderer.invoke('run-call', token, data.method, data.args);
           port.postMessage({ id, value });
         } catch (error) {
           port.postMessage({ id, error: String(error).slice(0, 500) });

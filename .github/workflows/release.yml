@@ -70,7 +70,7 @@ jobs:
       - run: npm ci
       - run: npm run setup:electron
       - name: Run macOS native unit tests
-        run: npm test -- tests/analysis-models.test.ts tests/electron-test-isolation.test.ts tests/local-ollama-network.test.ts tests/vault-mac-unlock.test.ts
+        run: npm test -- tests/agent-providers.test.ts tests/electron-test-isolation.test.ts tests/ledger-import-controller.test.ts tests/vault-mac-unlock.test.ts
       - run: npm run build
       - name: Build matching ZIP and DMG
         run: npx electron-builder --mac --arm64 --publish never
@@ -89,6 +89,7 @@ jobs:
           ditto -x -k "$CWB_UPDATE_ZIP" release/installed
           codesign --verify --deep --strict 'release/installed/Clever Workbench.app'
           node scripts/verify-knowledge-assets.mjs 'release/installed/Clever Workbench.app/Contents/Resources/app.asar'
+          node scripts/verify-agent-assets.mjs 'release/installed/Clever Workbench.app/Contents/Resources/app.asar'
       - uses: actions/upload-artifact@v4
         with:
           name: macos-release-assets
@@ -136,6 +137,9 @@ jobs:
           $executable = Join-Path $destination 'Clever Workbench.exe'
           if (!(Test-Path $executable)) { throw 'Installed executable is missing.' }
           node scripts/verify-knowledge-assets.mjs (Join-Path $destination 'resources\app.asar')
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node scripts/verify-agent-assets.mjs (Join-Path $destination 'resources\app.asar')
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Get-CimInstance Win32_OperatingSystem | Select-Object Caption,Version,OSArchitecture | ConvertTo-Json | Set-Content 'release/actual-windows.json'
           Get-AuthenticodeSignature $installer.FullName | Select-Object Status,StatusMessage | ConvertTo-Json | Set-Content 'release/windows-signature.json'
       - uses: actions/upload-artifact@v4

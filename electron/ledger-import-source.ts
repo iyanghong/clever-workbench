@@ -108,13 +108,26 @@ export function publicImportSources(
     });
 }
 
-/** Only file-derived context is eligible for remote extraction. Keep secret references local. */
-export function remoteImportFile(file: ParsedLedgerFile): ParsedLedgerFile {
-  const secrets = [
-    ...new Set(file.sources.filter((s) => s.hidden && s.text).map((s) => s.text)),
-  ].sort((a, b) => b.length - a.length);
-  const mask = (value: string) =>
-    secrets.reduce((text, secret) => text.split(secret).join('〔隐藏〕'), value);
+/** Mask repeated values too, including repetitions outside the original column or file. */
+export function secretMask(values: Iterable<string>) {
+  const secrets = [...new Set(values)].filter(Boolean).sort((a, b) => b.length - a.length);
+  const patterns: RegExp[] = [];
+  for (let offset = 0; offset < secrets.length;) {
+    const group: string[] = [];
+    let length = 0;
+    do {
+      const value = secrets[offset++];
+      length += value.length;
+      group.push(value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+    } while (offset < secrets.length && length < 12000 && group.length < 256);
+    patterns.push(new RegExp(group.join('|'), 'g'));
+  }
+  return (value: string) => patterns.reduce((text, re) => text.replace(re, '〔隐藏〕'), value);
+}
+export function remoteImportFile(
+  file: ParsedLedgerFile,
+  mask = secretMask(file.sources.filter((s) => s.hidden).map((s) => s.text)),
+): ParsedLedgerFile {
   return {
     ...file,
     warnings: [],

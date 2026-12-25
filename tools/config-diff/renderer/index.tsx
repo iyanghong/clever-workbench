@@ -7,6 +7,7 @@ import { compareConfigurations, type DiffMode, type DiffResult } from '../logic'
 import type { ToolPageProps } from '../../../src/tool-types';
 import type { Launch } from '../actions';
 
+import { useToolLink } from '../../../src/live-tool';
 export default function ConfigDiffPage({ launch }: ToolPageProps) {
   const initial: Partial<Launch> = launch ?? {};
   const [left, setLeft] = useState(initial.left ?? ''),
@@ -31,6 +32,19 @@ export default function ConfigDiffPage({ launch }: ToolPageProps) {
       setError(cause instanceof Error ? cause.message : String(cause));
     }
   };
+  useToolLink<Launch>(
+    'config-diff',
+    '配置对比',
+    { left, right, mode, ignoreWhitespace },
+    (next) => {
+      if (next.left !== undefined) setLeft(next.left);
+      if (next.right !== undefined) setRight(next.right);
+      if (next.mode !== undefined) setMode(next.mode);
+      if (next.ignoreWhitespace !== undefined) setIgnoreWhitespace(next.ignoreWhitespace);
+      setResult(null);
+      setError('');
+    },
+  );
   return (
     <div className="utility-tool">
       <PageHeading

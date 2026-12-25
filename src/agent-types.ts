@@ -14,6 +14,7 @@ export function isRemoteEndpointUrl(raw: string): boolean {
 export type ModelProviderProtocol = 'openai-compatible' | 'anthropic' | 'ollama';
 
 export type ModelProvider = {
+  capabilities?: import('./agent-v2').ModelOverrides;
   id: string;
   name: string;
   protocol: ModelProviderProtocol;
@@ -31,6 +32,7 @@ export type ModelProvider = {
 };
 
 export type ModelProviderDraft = {
+  capabilities?: import('./agent-v2').ModelOverrides;
   id?: string;
   name: string;
   protocol: ModelProviderProtocol;
@@ -59,6 +61,7 @@ export type AgentCapabilityKey =
   | 'guidanceRead'
   | 'builtinTools'
   | 'hostWrite'
+  | 'ledgerWrite'
   | 'hostEdit';
 
 export type AgentCapabilities = Record<AgentCapabilityKey, boolean>;
@@ -126,7 +129,7 @@ export type AgentPreferences = {
   conventions: AgentConventionItem[];
 };
 
-export type AgentSettings = {
+export type AgentSettings = import('./agent-v2').PortablePolicy & {
   authorizedSpaces: import('./knowledge-types').SpacePermissions;
   enhancedParser: import('./knowledge-types').EnhancedParserConfig;
   defaultProviderId: string | null;
@@ -141,7 +144,7 @@ export type AgentSettings = {
   preferences: AgentPreferences;
 };
 
-export type AgentSettingsPatch = {
+export type AgentSettingsPatch = Partial<import('./agent-v2').PortablePolicy> & {
   authorizedSpaces?: import('./knowledge-types').SpacePermissions;
   defaultProviderId?: string | null;
   defaultModel?: string;
@@ -201,6 +204,9 @@ export type AgentDocumentUndoMeta = {
 };
 
 export type AgentApprovalCard = {
+  editable?: Record<string, unknown>;
+  batch?: string;
+  ledgerUndo?: 'available' | 'undone';
   token: string;
   toolCallId: string;
   actionId: string;
@@ -226,7 +232,7 @@ export type AgentUiActionCard = {
   destination: import('./marketplace-types').ActionDestination;
 };
 
-export type AgentMessage = {
+export type AgentMessage = import('./agent-v2').TurnData & {
   id: string;
   sessionId: string;
   role: 'user' | 'assistant';
@@ -320,6 +326,7 @@ export type KnowledgeSearchHit = {
 };
 
 export type AgentState = {
+  mcpRunning?: boolean;
   providers: ModelProvider[];
   settings: AgentSettings;
   indexStatus: KnowledgeIndexStatus;
@@ -327,10 +334,22 @@ export type AgentState = {
 };
 
 export type AgentEvent =
+  | {
+      kind: 'clarification';
+      sessionId: string;
+      messageId: string;
+      card: import('./agent-v2').Clarification;
+    }
   | { kind: 'state-changed' }
   | { kind: 'index-changed'; status: KnowledgeIndexStatus }
   | { kind: 'stream-start'; sessionId: string; messageId: string }
-  | { kind: 'stream-delta'; sessionId: string; messageId: string; delta: string }
+  | {
+      kind: 'stream-delta';
+      sessionId: string;
+      messageId: string;
+      thinking?: boolean;
+      delta: string;
+    }
   | { kind: 'tool-update'; sessionId: string; messageId: string; toolCall: AgentToolCallRecord }
   | { kind: 'approval-requested'; sessionId: string; messageId: string; card: AgentApprovalCard }
   | { kind: 'approval-updated'; sessionId: string; messageId: string; card: AgentApprovalCard }
@@ -350,9 +369,19 @@ export type AgentEvent =
       citations: AgentVerifiedCitation[];
     }
   | { kind: 'compacted'; sessionId: string; summary: string; compactedCount: number }
-  | { kind: 'stream-end'; sessionId: string; messageId: string; status: NonNullable<AgentMessage['status']>; error?: string };
+  | {
+      kind: 'stream-end';
+      sessionId: string;
+      messageId: string;
+      status: NonNullable<AgentMessage['status']>;
+      error?: string;
+    };
 
 export interface AgentAPI {
+  mcpControl(
+    action: 'start' | 'stop' | 'rotate' | 'copy',
+    client?: import('./agent-v2').McpClient,
+  ): Promise<void>;
   state(): Promise<AgentState>;
   saveProvider(draft: ModelProviderDraft): Promise<ModelProvider>;
   deleteProvider(id: string): Promise<void>;
@@ -372,12 +401,29 @@ export interface AgentAPI {
   runLocalAudit(): Promise<KnowledgeAuditReport>;
   listSessions(query?: string): Promise<AgentSessionSummary[]>;
   getSession(id: string): Promise<AgentSession>;
-  createSession(input?: { providerId?: string | null; model?: string; title?: string }): Promise<AgentSession>;
+  createSession(input?: {
+    providerId?: string | null;
+    model?: string;
+    title?: string;
+  }): Promise<AgentSession>;
   renameSession(id: string, title: string): Promise<AgentSessionSummary>;
-  updateSessionModel(id: string, providerId: string | null, model: string): Promise<AgentSessionSummary>;
+  updateSessionModel(
+    id: string,
+    providerId: string | null,
+    model: string,
+  ): Promise<AgentSessionSummary>;
   deleteSession(id: string): Promise<void>;
   clearSessions(): Promise<void>;
+  attach(
+    sessionId: string,
+    name: string,
+    bytes: Uint8Array,
+  ): Promise<import('./agent-v2').Attachment>;
+  removeAttachment(sessionId: string, id: string): Promise<void>;
   sendMessage(input: {
+    attachmentIds?: string[];
+    allowSensitive?: boolean;
+    toolContext?: import('./agent-v2').ToolContext;
     sessionId: string;
     content: string;
     pageContext?: AgentPageContext | null;
@@ -386,12 +432,30 @@ export interface AgentAPI {
   }): Promise<AgentSession>;
   continueTurn(sessionId: string): Promise<AgentSession>;
   stopTurn(sessionId: string): Promise<void>;
+  answerQuestions(id: string, answers: string[][] | null): Promise<void>;
+  previewApproval(
+    token: string,
+    edits: Record<string, unknown>,
+  ): Promise<Partial<AgentApprovalCard>>;
+  retryMessage(
+    sessionId: string,
+    messageId: string,
+    content: string,
+    keepWrites: boolean,
+    allowSensitive?: boolean,
+  ): Promise<AgentSession>;
   respondApproval(
     token: string,
     approved: boolean,
     target?: import('./knowledge-types').NoteTarget,
+    edits?: Record<string, unknown>,
   ): Promise<void>;
+  undoLedger(sessionId: string, token: string): Promise<AgentSession>;
   undoDocumentPatch(sessionId: string, token: string): Promise<AgentSession>;
-  activateUiCard(sessionId: string, cardId: string): Promise<{ opened: boolean }>;
+  activateUiCard(
+    sessionId: string,
+    cardId: string,
+    current?: string,
+  ): Promise<{ opened: boolean; reviewSystemId?: string; apply?: Record<string, unknown> }>;
   onEvent(handler: (event: AgentEvent) => void): () => void;
 }

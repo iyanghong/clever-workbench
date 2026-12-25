@@ -318,9 +318,18 @@ export default function ZipTextPage({ registerFlush }: ToolPageProps) {
       clearTimeout(timer);
     };
   }, [gitExporting, draft.source, draft.outputDir, exporting, state?.output]);
+  useEffect(
+    () => () => {
+      void window.desktop.tools.choosePath('clear-zip').catch(() => {});
+    },
+    [],
+  );
   async function choose(kind: 'file' | 'directory' | 'output') {
     try {
-      const selected = await window.desktop.tools.choosePath(kind);
+      const selected = await window.desktop.tools.choosePath(
+        kind === 'directory' ? 'zip-source' : kind,
+      );
+      if (selected && kind === 'file') void window.desktop.tools.choosePath('clear-zip');
       if (selected)
         update(
           kind === 'output'
@@ -415,7 +424,10 @@ export default function ZipTextPage({ registerFlush }: ToolPageProps) {
         selected: latest.selected,
       });
     };
-    if (sendingRef.current || (stateRef.current?.busy && stateRef.current.operation === 'git.preview')) {
+    if (
+      sendingRef.current ||
+      (stateRef.current?.busy && stateRef.current.operation === 'git.preview')
+    ) {
       const waitUntilReady = async () => {
         for (let i = 0; i < 40; i++) {
           await new Promise((r) => setTimeout(r, 50));
@@ -444,9 +456,7 @@ export default function ZipTextPage({ registerFlush }: ToolPageProps) {
   }
   function toggle(sha: string) {
     updateSelection(
-      selectedSet.has(sha)
-        ? draft.selected.filter((s) => s !== sha)
-        : [...draft.selected, sha],
+      selectedSet.has(sha) ? draft.selected.filter((s) => s !== sha) : [...draft.selected, sha],
     );
   }
   function selectCurrentPage(invert = false) {
@@ -565,9 +575,10 @@ export default function ZipTextPage({ registerFlush }: ToolPageProps) {
                       id="zip-source"
                       value={draft.source}
                       placeholder="选择或输入本地路径"
-                      onChange={(e) =>
+                      onChange={(e) => (
+                        void window.desktop.tools.choosePath('clear-zip'),
                         update({ source: e.target.value, selected: [], branch: '', gitSource: '' })
-                      }
+                      )}
                     />
                     {draft.mode === 'pack' && (
                       <Button
@@ -660,7 +671,9 @@ export default function ZipTextPage({ registerFlush }: ToolPageProps) {
                             value={draft.author}
                             placeholder="姓名或邮箱，支持部分匹配"
                             onChange={(e) => update({ author: e.target.value })}
-                            onPressEnter={(e) => applyCommitFilter({ author: e.currentTarget.value })}
+                            onPressEnter={(e) =>
+                              applyCommitFilter({ author: e.currentTarget.value })
+                            }
                           />
                         </div>
                         <div className="tool-field">

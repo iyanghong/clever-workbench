@@ -53,6 +53,7 @@ type PendingImport = {
 };
 
 export class ToolMarketplace {
+  readonly runner: ExternalRunner;
   private active = 0;
   private acting = new Set<Promise<unknown>>();
   private changing = false;
@@ -81,7 +82,16 @@ export class ToolMarketplace {
       options.clipboard,
       app.getPath('userData'),
     );
-    this.ui = new ActionUI((msg) => options.window().webContents.send('action-request', msg));
+    this.ui = new ActionUI((msg) => {
+      const win = options.window();
+      if (msg.kind === 'confirm' && msg.mcp) {
+        if (win.isMinimized()) win.restore();
+        win.show();
+        win.moveTop();
+        win.focus();
+      }
+      win.webContents.send('action-request', msg);
+    });
     this.registry.replaceTools(this.repo.installed());
     const host = new HostActions(
       options.store,
@@ -90,7 +100,7 @@ export class ToolMarketplace {
       markdownParser(options.resources),
     );
     this.hostActions = host;
-    const runner = new ExternalRunner(this.repo, options.resources);
+    const runner = (this.runner = new ExternalRunner(this.repo, options.resources));
     this.broker = new ActionBroker({
       registry: this.registry,
       generation: () => options.store.generation,
@@ -408,6 +418,7 @@ export class ToolMarketplace {
   }
   private changed(id: string) {
     this.broker.cancel(id);
+    this.runner.reset();
     this.sandbox.reset(id);
     this.registry.replaceTools(this.repo.installed());
   }
@@ -417,6 +428,7 @@ export class ToolMarketplace {
     this.pending = undefined;
     this.sandbox.reset();
     this.broker.cancel();
+    this.runner.reset();
     this.ui.reset();
     this.registry.replaceTools(this.repo.installed());
   }

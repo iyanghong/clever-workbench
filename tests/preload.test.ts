@@ -37,3 +37,21 @@ test('页面刚启动尚未注册保存器时，关闭请求等待注册并得�
   expect(saved).toBe(true);
   unsubscribe();
 });
+
+test('启动时排队的自动备份与主动关闭分开处理，未知来源仍需正常保存检查', async () => {
+  const incoming = electron.listeners.get('flush')!;
+  incoming({}, 'backup', 'automatic-backup');
+  incoming({}, 'close');
+  incoming({}, 'unknown', 'unexpected');
+  const received: (string | undefined)[] = [];
+  const unsubscribe = electron.api!.onFlush(async (reason) => {
+    received.push(reason);
+  });
+  try {
+    await vi.waitFor(() => expect(received).toEqual(['automatic-backup', undefined, undefined]));
+    for (const id of ['backup', 'close', 'unknown'])
+      expect(electron.send).toHaveBeenCalledWith('flushed', id, null);
+  } finally {
+    unsubscribe();
+  }
+});

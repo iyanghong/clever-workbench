@@ -96,7 +96,14 @@ export function VersionGuidance({
     displayGuard.current = ready;
     const attempt = () => {
       timer = undefined;
-      if (!active || shownInSession.current || !ready()) return;
+      if (!active || shownInSession.current) return;
+      // A timer can fire just before the one-second quiet period expires.
+      // Once saving has settled there may be no later DOM event to retry it.
+      if (Date.now() - activity.current.time < 1000) {
+        schedule();
+        return;
+      }
+      if (!ready()) return;
       if (currentView.current) {
         document.dispatchEvent(new Event('guidance-dialog-retry'));
         return;

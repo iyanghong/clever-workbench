@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useRef } from 'react';
+import type { FlushHandler } from '../types';
 
-export function useSaveGroup(parent: (save: () => Promise<void>) => () => void) {
-  const handlers = useRef(new Set<() => Promise<void>>());
-  const flush = useCallback(async () => {
-    for (const save of [...handlers.current]) await save();
+export function useSaveGroup(parent: (save: FlushHandler) => () => void) {
+  const handlers = useRef(new Set<FlushHandler>());
+  const flush = useCallback<FlushHandler>(async (reason) => {
+    for (const save of [...handlers.current]) await save(reason);
   }, []);
-  const register = useCallback((save: () => Promise<void>) => {
+  const register = useCallback((save: FlushHandler) => {
     handlers.current.add(save);
     return () => {
       handlers.current.delete(save);

@@ -17,7 +17,7 @@ import type { Store } from '../store';
 import { documentIds as readDocumentRefs, saveDocumentRefs } from '../ledger-details';
 import type { ActionRegistry, ActionContext } from './actions';
 import type { ActionUI } from './action-ui';
-import { stringField } from './validation';
+import { validateActionData, stringField } from './validation';
 import { marked } from 'marked';
 import {
   matchesDirectory,
@@ -38,7 +38,22 @@ export type AgentExecutionScope = {
   folders?: { spaceId: string; directory: string }[];
 };
 
+import {
+  registerAgentActions,
+  taskFilter,
+  planning,
+  taskMatches,
+  taskInfo,
+  parsePlanning,
+  grepLines,
+} from './agent-actions';
+import { directoryAllowed } from '../../src/knowledge-types';
+import { planLedger, candidatesFor, rejectSecrets } from './agent-ledger';
+import { digest } from '../agent/refs';
 export type HostActionExtensions = {
+  imports?: () => import('../ledger-import').LocalLedgerImports;
+  spaces?: () => import('../../src/knowledge-types').SpacePermissions;
+  attachLedgerUndo?: (undo: () => void) => void;
   noteTargets?: () => NoteTarget[];
   isExcluded?: (kind: 'system' | 'document', id: string, systemId?: string | null) => boolean;
   allowsCategory?: (category: 'document' | 'task' | 'ledger') => boolean;
@@ -167,7 +182,11 @@ function markdownField(value: unknown, max: number, required = false): string {
   return value;
 }
 
-export function computeLineDiff(beforeText: string, afterText: string, maxLines = 160): AgentDiffLine[] {
+export function computeLineDiff(
+  beforeText: string,
+  afterText: string,
+  maxLines = 160,
+): AgentDiffLine[] {
   const before = beforeText.replace(/\r\n?/g, '\n').split('\n');
   const after = afterText.replace(/\r\n?/g, '\n').split('\n');
 
@@ -202,7 +221,10 @@ export function computeLineDiff(beforeText: string, afterText: string, maxLines 
     out.push({ kind: 'context', text: after[i] });
   }
   if (out.length > maxLines) {
-    return [...out.slice(0, maxLines - 1), { kind: 'context', text: `…（其余 ${out.length - maxLines + 1} 行已省略）` }];
+    return [
+      ...out.slice(0, maxLines - 1),
+      { kind: 'context', text: `…（其余 ${out.length - maxLines + 1} 行已省略）` },
+    ];
   }
   return out;
 }
@@ -319,6 +341,7 @@ export class HostActions {
     extensions?: HostActionExtensions,
   ) {
     if (extensions) this.extensions = extensions;
+    registerAgentActions(registry);
     register(
       registry,
       'search',
@@ -334,7 +357,7 @@ export class HostActions {
       'list',
       '查看任务',
       '按系统、状态与标题关键词筛选未删除任务，默认最多 30 条。',
-      object({ ...queryOptions, status: choice('open', 'completed', 'all') }, []),
+      object({ ...queryOptions, ...taskFilter, status: choice('open', 'completed', 'all') }, []),
       many(
         object(
           {
@@ -343,6 +366,12 @@ export class HostActions {
             systemId: id,
             status: choice('open', 'completed'),
             startedAt: integer,
+            dueAt: { type: 'object' },
+            urgentAt: { type: 'object' },
+            tagIds: many(text),
+            tags: many(text),
+            urgent: { type: 'boolean' },
+            overdue: { type: 'boolean' },
             completedAt: integer,
           },
           ['id', 'title', 'status', 'startedAt'],
@@ -407,7 +436,7 @@ export class HostActions {
       'create',
       '创建任务',
       '确认后创建一条任务，可附正文和系统归属。',
-      createInput,
+      object({ ...creationFields, ...planning }, ['title']),
       created,
     );
     register(
@@ -485,7 +514,8 @@ export class HostActions {
           startLine: integer,
           endLine: integer,
           totalLines: integer,
-          locations:many({type:'object'}),text,
+          locations: many({ type: 'object' }),
+          text,
         },
         ['id', 'title', 'startLine', 'endLine', 'totalLines', 'text'],
       ),
@@ -764,6 +794,76 @@ export class HostActions {
     }
   }
   execute(action: ActionDescriptor, input: ActionInput, ctx: ActionContext) {
+    if (
+      action.id === 'host.ledger.draft' ||
+      action.effect !== 'write' ||
+      ctx.caller.kind !== 'agent' ||
+      ctx.caller.id !== 'workbench-chat'
+    )
+      return this.dispatch(action, input, ctx);
+    return this.reviewable(action, input, ctx);
+  }
+  private async reviewable(action: ActionDescriptor, input: ActionInput, ctx: ActionContext) {
+    type Details = import('./action-ui').ConfirmDetails;
+    const identity = () => {
+      if (action.id === 'host.ledger.upsert') return digest(planLedger(this.store, input));
+      if (action.id === 'host.documents.patch' || action.id === 'host.documents.metadata')
+        return digest(this.store.document(String(input.id)));
+      if (action.id.startsWith('host.tasks.') && input.id)
+        return digest(this.store.task(String(input.id)));
+      return null;
+    };
+    let baseline: string | null = null;
+    const redo = Symbol();
+    const preview = async (edits: ActionInput) => {
+      ctx.check();
+      validateActionData(edits, action.inputSchema);
+      if (edits.id !== input.id || edits.kind !== input.kind) throw Error('请保留原审批目标。');
+      if (action.id.startsWith('host.ledger.')) rejectSecrets(edits);
+      let captured: Details | undefined;
+      const stop = Symbol();
+      try {
+        await this.dispatch(action, edits, {
+          ...ctx,
+          review: undefined,
+          intercept: (d) => {
+            captured = d;
+            throw stop;
+          },
+        });
+      } catch (e) {
+        if (e !== stop) throw e;
+      }
+      if (!captured) throw Error('动作不支持微调。');
+      return captured;
+    };
+    const review: NonNullable<ActionContext['review']> = { input, preview };
+    const guarded = { ...ctx, review, intercept: undefined } as ActionContext;
+    const originalConfirm = async (d: Details) => {
+      baseline = identity();
+      await this.ui.confirm(d, guarded);
+      if (review.edits) throw redo;
+    };
+    try {
+      return await this.dispatch(action, input, { ...guarded, intercept: originalConfirm });
+    } catch (e) {
+      if (e !== redo || !review.edits) throw e;
+      ctx.check();
+      if (identity() !== baseline) throw Error('审批期间目标已变化，请重新确认。');
+      const edits = review.edits;
+      validateActionData(edits, action.inputSchema);
+      let applied = false;
+      return this.dispatch(action, edits, {
+        ...ctx,
+        intercept: (d) => {
+          if (applied || identity() !== baseline) throw Error('审批期间目标已变化。');
+          applied = true;
+          if (review.target) d.selectNoteTarget?.(review.target);
+        },
+      });
+    }
+  }
+  private dispatch(action: ActionDescriptor, input: ActionInput, ctx: ActionContext) {
     const { store } = this;
     const take = Number(input.limit ?? 30);
     const matches = (value: string) =>
@@ -828,12 +928,14 @@ export class HostActions {
           .slice(0, take)
           .map(({ kind, id, title, context }) => ({ kind, id, title, context }));
       }
-      case 'host.tasks.list':
-        return store
-          .snapshot()
-          .tasks.filter(
+      case 'host.tasks.list': {
+        const snapshot = store.snapshot(),
+          tags = snapshot.taskTags ?? [];
+        return snapshot.tasks
+          .filter(
             (task) =>
               visible(task) &&
+              taskMatches(task, input, tags) &&
               !(task.systemId && this.excluded(ctx, 'system', task.systemId)) &&
               this.inScope(ctx, 'task', task.id, task.systemId) &&
               (!input.status ||
@@ -842,13 +944,61 @@ export class HostActions {
           )
           .sort((a, b) => b.startedAt - a.startedAt)
           .slice(0, take)
-          .map(({ id, title, systemId, startedAt, completedAt }) => ({
-            id,
-            title,
-            startedAt,
-            ...(systemId ? { systemId } : {}),
-            ...(completedAt === null ? { status: 'open' } : { status: 'completed', completedAt }),
-          }));
+          .map((t) => {
+            const { id, title, systemId, startedAt, completedAt } = t;
+            return {
+              ...taskInfo(t, tags),
+              id,
+              title,
+              startedAt,
+              ...(systemId ? { systemId } : {}),
+              ...(completedAt === null ? { status: 'open' } : { status: 'completed', completedAt }),
+            };
+          });
+      }
+      case 'host.documents.spaces': {
+        if (ctx.caller.kind !== 'agent') throw Error('仅提供给授权的 Agent。');
+        const config = this.extensions.spaces?.() ?? {},
+          snap = store.snapshot(),
+          scope = this.extensions.getActiveScope?.();
+        return (
+          snap.knowledgeSpaces
+            ?.filter((s) => s.ready && Object.hasOwn(config, s.id))
+            .flatMap((s) => {
+              const docs = snap.documents.filter(
+                (d) =>
+                  d.spaceId === s.id &&
+                  !d.deletedAt &&
+                  !d.missingAt &&
+                  !this.excluded(ctx, 'document', d.id, d.systemId) &&
+                  this.inScope(ctx, 'document', d.id, d.systemId),
+              );
+              if (scope?.locked && !docs.length) return [];
+              const directories = ['', ...s.directories].filter(
+                (d) =>
+                  directoryAllowed(config, s.id, d) &&
+                  (!scope?.locked ||
+                    docs.some((doc) => !d || doc.relativePath?.startsWith(d + '/'))),
+              );
+              return [
+                {
+                  id: s.id,
+                  name: s.name,
+                  accessMode: s.accessMode,
+                  directories: [...new Set(directories)],
+                  count: docs.length,
+                },
+              ];
+            }) ?? []
+        );
+      }
+      case 'host.documents.grep':
+        return this.grep(input, ctx);
+      case 'host.documents.metadata':
+      case 'host.tasks.update':
+      case 'host.ledger.upsert':
+      case 'host.ledger.draft':
+        return this.controlledWrite(action, input, ctx);
       case 'host.tasks.get':
         return this.taskDetail(String(input.id), ctx);
       case 'host.documents.list':
@@ -971,6 +1121,183 @@ export class HostActions {
     const system = this.store.ledger.system(id);
     if (!system) throw Error('系统不存在。');
     return system.name;
+  }
+  private checkedDoc(id: string, ctx: ActionContext) {
+    const doc = this.store.document(id);
+    if (
+      ctx.caller.kind !== 'agent' ||
+      doc.deletedAt !== null ||
+      doc.missingAt ||
+      doc.fileError ||
+      doc.sensitivityStatus === 'pending-review' ||
+      this.excluded(ctx, 'document', id, doc.systemId)
+    )
+      throw Error('文档未授权、失联或待审。');
+    this.assertInScope(ctx, 'document', id, doc.systemId);
+    return doc;
+  }
+  private async grep(input: ActionInput, ctx: ActionContext) {
+    const doc = this.checkedDoc(String(input.id), ctx);
+    const { lines, sections } = this.agentDocument(doc);
+    const hits = await grepLines(lines, input, ctx.signal);
+    ctx.check();
+    if (this.checkedDoc(doc.id, ctx).contentHash !== doc.contentHash)
+      throw Error('文档已变化，请重新查询。');
+    return {
+      id: doc.id,
+      title: doc.title,
+      hits: hits.map((h) => {
+        const loc = sections.find((s) => s.startLine <= h.line && s.endLine >= h.line)?.locator;
+        return { ...h, ...(loc ? { locator: loc } : {}) };
+      }),
+    };
+  }
+  private async controlledWrite(action: ActionDescriptor, input: ActionInput, ctx: ActionContext) {
+    if (ctx.caller.kind !== 'agent') throw Error('只能由授权的 Agent 直接请求。');
+    const { store } = this,
+      id = String(input.id ?? ''),
+      systemId = String(input.systemId ?? '');
+    const system = () => {
+      if (!systemId) return;
+      if (this.excluded(ctx, 'system', systemId)) throw Error('系统已排除。');
+      this.assertInScope(ctx, 'system', systemId);
+      return this.systemName(systemId);
+    };
+    const confirm = async (subject: string, markdown: string, diffLines?: AgentDiffLine[]) => {
+      const name = system();
+      await this.ui.confirm(
+        {
+          actionId: action.id,
+          chain: this.formatChain(action, ctx),
+          title: action.title,
+          system: name,
+          subject,
+          markdown,
+          diffLines,
+        },
+        ctx,
+      );
+      ctx.check();
+      if (name !== system()) throw Error('系统已变化，请重新确认。');
+    };
+    if (action.id === 'host.tasks.update') {
+      const read = () => {
+        const t = store.task(id);
+        if (t.deletedAt !== null || (t.systemId && this.excluded(ctx, 'system', t.systemId)))
+          throw Error('任务不可访问。');
+        this.assertInScope(ctx, 'task', id, t.systemId);
+        return t;
+      };
+      const task = read();
+      await confirm(task.title, JSON.stringify(input, null, 2));
+      if (digest(read()) !== digest(task)) throw Error('任务已变化，请重新确认。');
+      store.mutate({
+        type: 'task.edit',
+        id,
+        title: task.title,
+        content: task.content,
+        markdown: task.markdown,
+        projectId: null,
+        systemId: input.systemId === undefined ? task.systemId : systemId || null,
+        ...parsePlanning(input, store.snapshot().taskTags ?? []),
+        complete: input.status === undefined ? undefined : input.status === 'completed',
+      });
+      this.ui.changed('tasks', id);
+      return this.taskDetail(id, ctx);
+    }
+    if (action.id === 'host.documents.metadata') {
+      const doc = this.checkedDoc(id, ctx);
+      await confirm(doc.title, JSON.stringify(input, null, 2));
+      const latest = this.checkedDoc(id, ctx);
+      if (latest.updatedAt !== doc.updatedAt || doc.contentHash !== latest.contentHash)
+        throw Error('文档已变化，请重新确认。');
+      const changed = input.systemId !== undefined && systemId !== (doc.systemId ?? '');
+      store.mutate({
+        type: 'document.properties',
+        id,
+        title: doc.title,
+        projectId: changed ? null : doc.projectId,
+        systemId: changed ? systemId || null : doc.systemId,
+        environmentId: changed ? null : doc.environmentId,
+        resourceId: changed ? null : doc.resourceId,
+        tags: input.tags as string[] | undefined,
+      });
+      this.ui.changed('documents', id);
+      return { id, updated: true };
+    }
+    if (!systemId || !system()) throw Error('请选择一个系统。');
+    rejectSecrets(input);
+    if (action.id === 'host.ledger.draft') {
+      const imports = this.extensions.imports?.();
+      if (!imports || imports.busy || imports.pending) throw Error('请先完成或放弃上次台账导入。');
+      if (ctx.caller.kind !== 'agent' || ctx.caller.id !== 'workbench-chat')
+        throw Error('请在工作台 Agent 中发起导入。');
+      const documentIds = [
+        ...((input.documentIds as string[]) ?? []),
+        ...(input.documentId ? [String(input.documentId)] : []),
+      ];
+      const docs = documentIds.map((id) => this.checkedDoc(id, ctx));
+      const text = typeof input.text === 'string' ? input.text.trim() : '';
+      const candidates = input.candidates
+        ? candidatesFor(store, systemId, input.candidates as ActionInput[])
+        : [];
+      if (!docs.length && !text && !candidates.length)
+        throw Error('请选择文档或提供非凭据文本、候选。');
+      if (candidates.length && (text || docs.length > 1))
+        throw Error('已整理的候选可附带一份来源文档。请将需要提取的文本或多份文档另行送入校对台。');
+      if (candidates.length && docs[0]?.systemId && docs[0].systemId !== systemId)
+        throw Error('候选只可关联本系统或通用的来源文档。');
+      const count = candidates.length;
+      await confirm(
+        '送入校对台 · ' +
+          (count
+            ? count + ' 条候选' + (docs.length ? '及 1 份来源' : '')
+            : docs.length
+              ? docs.length + ' 份文档'
+              : '临时文本'),
+        '只创建内存草稿。请打开校对台核对，在确认保存前不会写入台账。',
+      );
+      for (const doc of docs) {
+        const fresh = this.checkedDoc(doc.id, ctx);
+        if (fresh.contentHash !== doc.contentHash || fresh.updatedAt !== doc.updatedAt)
+          throw Error('来源文档已变化。');
+      }
+      const job = count
+        ? imports.stageAgent(systemId, candidates, docs[0]?.id)
+        : imports.prepare({ systemId, kind: 'all', documentIds, text }).job!.id;
+      this.ui.reviewLedger(systemId, job, count, ctx);
+      return { reviewId: job, count, saved: false };
+    }
+    const plan = planLedger(store, input);
+    const revision = digest(plan);
+    const diff = Object.entries(plan.fields).flatMap(([key, v]): AgentDiffLine[] => [
+      ...(id ? [{ kind: 'del' as const, text: key + ' = ' + plan.before[key] }] : []),
+      { kind: 'add', text: key + ' = ' + v },
+    ]);
+    await confirm(
+      (id ? '修改' : '新增') + ' · ' + input.kind,
+      JSON.stringify(plan.fields, null, 2),
+      diff,
+    );
+    if (revision !== digest(planLedger(store, input)))
+      throw Error('审批期间台账已变化，请重新读取。');
+    const result = store.mutate(plan.command);
+    const savedId = id || result.createdId!;
+    const applied = store.get('revision', 0),
+      generation = store.generation;
+    if (plan.restore)
+      this.extensions.attachLedgerUndo?.(() => {
+        if (
+          store.generation !== generation ||
+          store.get('revision', 0) !== applied ||
+          this.excluded(ctx, 'system', systemId)
+        )
+          throw Error('台账或授权已变化，不能撤销。');
+        store.mutate(plan.restore!(savedId));
+        this.ui.changed('ledger', systemId);
+      });
+    this.ui.changed('ledger', systemId);
+    return { id: savedId, systemId, fields: plan.fields };
   }
   private ownerSystemId(
     snap: ReturnType<Store['snapshot']>,
@@ -1257,19 +1584,20 @@ export class HostActions {
     if (wantResources && !usernameFilter) {
       for (const res of snap.resources) {
         if (!visibleSystem(res.systemId)) continue;
-        if (
-          kindFilter &&
-          kindFilter !== 'resource' &&
-          res.kind !== kindFilter
-        )
-          continue;
+        if (kindFilter && kindFilter !== 'resource' && res.kind !== kindFilter) continue;
         const connText = resourceConnectionText(res, snap.resources);
         const connAddresses = (res.connections ?? []).map((c) => c.address).join(' ');
         const connPorts = (res.connections ?? []).map((c) => c.port).join(' ');
-        const addrHay = `${res.address} ${connAddresses} ${connText}`.normalize('NFKC').toLowerCase();
+        const addrHay = `${res.address} ${connAddresses} ${connText}`
+          .normalize('NFKC')
+          .toLowerCase();
         const portHay = `${res.port} ${connPorts}`;
         if (addressFilter && !addrHay.includes(addressFilter)) continue;
-        if (portFilter && !portHay.split(/\s+/).includes(portFilter) && !connText.includes(portFilter))
+        if (
+          portFilter &&
+          !portHay.split(/\s+/).includes(portFilter) &&
+          !connText.includes(portFilter)
+        )
           continue;
         const fieldsText = Object.entries(res.fields)
           .map(([k, v]) => `${k}:${v}`)
@@ -1300,7 +1628,8 @@ export class HostActions {
         if (!svc || !visibleSystem(svc.systemId)) continue;
         const server = node.serverId ? resMap.get(node.serverId) : undefined;
         const addr = node.address || server?.address || '';
-        if (addressFilter && !addr.normalize('NFKC').toLowerCase().includes(addressFilter)) continue;
+        if (addressFilter && !addr.normalize('NFKC').toLowerCase().includes(addressFilter))
+          continue;
         if (portFilter && node.port !== portFilter) continue;
         const fieldsText = Object.entries(node.fields ?? {})
           .map(([k, v]) => `${k}:${v}`)
@@ -1464,7 +1793,8 @@ export class HostActions {
         endLine = Math.max(startLine, Math.min(input.endLine, lines.length));
     }
     let slice = lines.slice(startLine - 1, endLine).join('\n');
-    if (slice.length > 12_000) slice = slice.slice(0, 12_000) + '\n…（分段内容已截断，请缩小行范围继续读取）';
+    if (slice.length > 12_000)
+      slice = slice.slice(0, 12_000) + '\n…（分段内容已截断，请缩小行范围继续读取）';
     return {
       id: doc.id,
       title: doc.title,
@@ -1600,9 +1930,7 @@ export class HostActions {
       .slice(0, limit)
       .map((h) => ({
         kind: (h.kind === 'document' || h.kind === 'task' ? h.kind : 'ledger') as
-          | 'document'
-          | 'ledger'
-          | 'task',
+          'document' | 'ledger' | 'task',
         objectId: h.id,
         systemId:
           h.kind === 'system'
@@ -1631,14 +1959,10 @@ export class HostActions {
         .filter((d) => d.deletedAt === null && !this.excluded(ctx, 'document', d.id, d.systemId))
         .map((d) => [d.id, d.title]),
     );
-    const envNames = new Map(
-      data.environments.filter(inSystem).map((e) => [e.id, e.name]),
-    );
+    const envNames = new Map(data.environments.filter(inSystem).map((e) => [e.id, e.name]));
     const resMap = new Map(data.resources.filter(inSystem).map((r) => [r.id, r]));
     const scopes = new Map(
-      data.scopes
-        .filter(inSystem)
-        .map((scope) => [scope.kind + ':' + scope.ownerId, scope]),
+      data.scopes.filter(inSystem).map((scope) => [scope.kind + ':' + scope.ownerId, scope]),
     );
     const scopeInfo = (kind: string, ownerId: string, env?: string | null) => {
       const s = scopes.get(kind + ':' + ownerId);
@@ -1803,6 +2127,13 @@ export class HostActions {
     const system = systemId ? this.systemName(systemId) : undefined;
     const task = action.id === 'host.tasks.create';
     const agentNote = !task && this.isAgentChain(ctx);
+    const checkSystem = () => {
+      if (systemId && this.isAgentChain(ctx)) {
+        if (this.excluded(ctx, 'system', systemId)) throw Error('系统已排除。');
+        this.assertInScope(ctx, 'system', systemId);
+      }
+    };
+    checkSystem();
     const extension = input.extension === 'txt' ? 'txt' : 'md';
     let target: NoteTarget | undefined;
     const chooseTarget = (candidate?: NoteTarget) => {
@@ -1856,13 +2187,19 @@ export class HostActions {
     ctx.check();
     if (systemId && this.systemName(systemId) !== system)
       throw Error('系统已发生变化，请重新确认。');
+    checkSystem();
     const initial = { title, content, markdown };
     if (agentNote) chooseTarget(target);
     const { createdId } = this.store.mutate(
       task
         ? {
             type: 'task.create',
-            draft: { ...initial, projectId: null, systemId },
+            draft: {
+              ...initial,
+              ...parsePlanning(input, this.store.snapshot().taskTags ?? []),
+              projectId: null,
+              systemId,
+            },
             consumeDraft: false,
           }
         : { type: 'document.create', initial, context: { systemId }, ...target, extension },

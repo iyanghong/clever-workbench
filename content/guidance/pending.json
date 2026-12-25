@@ -2,31 +2,88 @@
   "schemaVersion": 1,
   "kind": "release-draft",
   "operationChange": "changed",
-  "summary": "ZIP 文本归档的 Git 筛选新增免密码直接导出文件功能，新增只读内置工具“目录对比与 Git”，并升级“配置对比”差异引擎与视图。",
+  "summary": "Agent 支持弹窗提问、批量审批、临时附件、工具回填与本机 MCP，台账支持多来源智能导入与对话纠偏。",
   "changes": [
     {
-      "id": "zip-git-direct-export",
-      "summary": "在“工具 → ZIP 文本归档 → Git 筛选归档”的预览下方新增“输出方式”切换，支持“加密 TXT 分片”与“直接导出文件”；选择直接导出时无需输入分片上限和密码，按原相对路径直接导出当前磁盘文件，同名目录自动编号不覆盖。",
+      "id": "agent-conversation",
+      "summary": "在对话里选择或填写答案，暂存后继续。可用快捷指令和临时附件补充背景，逐项编辑并确认任务、台账和笔记。",
       "guideIds": [
-        "zip-archive-git"
+        "knowledge-agent"
       ]
     },
     {
-      "id": "dir-diff-and-git-tree",
-      "summary": "新增内置工具“目录对比与 Git”，支持只读对比两个本地目录的文件树与内容差异（统一/分栏视图、hunk 折叠、词级高亮与 .diff/Markdown/CSV 导出），以及按文件树查看 Git 目录每个文件的最后提交日期与工作区状态；同步升级“配置对比”共用新差异引擎与分栏/折叠视图。",
+      "id": "agent-tools",
+      "summary": "从工具页带着输入发起提问，确认后把建议原地填回。外部工具可按动作授权。",
       "guideIds": [
-        "dir-diff",
-        "local-productivity-tools"
+        "local-productivity-tools",
+        "tool-marketplace"
+      ]
+    },
+    {
+      "id": "agent-mcp",
+      "summary": "在设置中按需开启本机 MCP 服务。外部客户端发起写入前，需在工作台逐次确认。",
+      "guideIds": [
+        "knowledge-agent"
+      ]
+    },
+    {
+      "id": "agent-ledger-import",
+      "summary": "在台账选择智能导入，使用共用模型服务提取文档或粘贴文本。逐批确认外发，纠偏后可批量确认无冲突项、追加账号并建立文档引用。",
+      "guideIds": [
+        "ledger-file-import"
       ]
     }
   ],
   "review": {
     "status": "completed-with-gaps",
     "reviewer": "Codex（隔离自动化核对）",
-    "checkedAt": "2026-12-24T02:35:57+08:00",
-    "source": "c2aa68514115de04ad526c44a87fb2a995555e5e + 本地知识库改动（未提交）",
-    "environment": "本次知识库在隔离临时资料、Docker Linux 虚拟桌面和本机回环服务中核对。工具广场的既有核对记录来自 42ffa73fed504db51045e740457c42b90637a1d5。",
+    "checkedAt": "2026-12-25T04:24:57.470Z",
+    "source": "f5f9642b86890569d35160a4a69ed08d1c22dafd 与本地 Agent 协议、台账智能导入改动",
+    "environment": "临时 SQLite 资料、Docker Linux 虚拟桌面、本机回环 HTTP 和独立 stdio 进程。",
     "checks": [
+      {
+        "guideId": "knowledge-agent",
+        "stepIds": [
+          "model-tools",
+          "chat",
+          "questions",
+          "approval",
+          "mcp"
+        ],
+        "result": "passed",
+        "evidence": "Agent 编排、备份与服务测试验证模型、附件、授权、编辑后批准和恢复。虚拟桌面验证四题表单、Esc 暂存、提交续跑及 MCP 写入排队。"
+      },
+      {
+        "guideId": "local-productivity-tools",
+        "stepIds": [
+          "agent"
+        ],
+        "result": "passed",
+        "evidence": "虚拟桌面验证数据格式助手发起提问、打开动作卡和原地回填。"
+      },
+      {
+        "guideId": "tool-marketplace",
+        "stepIds": [
+          "agent-grants"
+        ],
+        "result": "passed",
+        "evidence": "校验 SDK 双版本工具、动作授权及跨工具转调拦截，隔离桌面安装广场样例。"
+      },
+      {
+        "guideId": "ledger-file-import",
+        "stepIds": [
+          "prepare-model",
+          "choose-file",
+          "analyze",
+          "review-source",
+          "map-environments",
+          "review-details",
+          "commit",
+          "discard"
+        ],
+        "result": "passed",
+        "evidence": "主进程验证旧配置迁移和加密恢复。隔离 Electron 使用受控模型验证文件、知识库、粘贴、普通对话卡片、两次外发确认、纠偏撤销、环境与密码更新、校对和放弃。"
+      },
       {
         "guideId": "tool-marketplace",
         "stepIds": [
@@ -35,7 +92,7 @@
           "install"
         ],
         "result": "passed",
-        "evidence": "通过工具源与安装模块匿名读取官方仓库的 master 分支，安装两份工具并逐字节核对安装包。隔离桌面覆盖源配置、索引缓存、安装和升级。"
+        "evidence": "沿用 v0.1.52 中内容未变的步骤核对记录。通过工具源与安装模块匿名读取官方仓库的 master 分支，安装两份工具并逐字节核对安装包。隔离桌面覆盖源配置、索引缓存、安装和升级。"
       },
       {
         "guideId": "tool-marketplace",
@@ -46,38 +103,7 @@
           "remove"
         ],
         "result": "passed",
-        "evidence": "隔离桌面验证工具互调、创建文档前的确认与取消、单包和合集导入导出、收藏与卸载清理。"
-      },
-      {
-        "guideId": "full-backup",
-        "stepIds": [
-          "start",
-          "choose-file",
-          "keep",
-          "verify-scope"
-        ],
-        "result": "passed",
-        "evidence": "在临时资料中验证独立备份密码、完整备份和恢复。新资料目录断网可用已安装工具，保留偏好、收藏和私有源配置。旧版资料与历史备份有迁移回归覆盖。"
-      },
-      {
-        "guideId": "knowledge-files",
-        "stepIds": [
-          "mount",
-          "migrate",
-          "preview",
-          "ledger"
-        ],
-        "result": "passed",
-        "evidence": "使用临时目录和 SQLite 旧资料验证添加空间、无损迁出与失败回滚。Electron 中验证多格式预览，替换系统打开回调模拟外部保存，再通过回环服务提取 CSV 并逐条校对保存。"
-      },
-      {
-        "guideId": "knowledge-files",
-        "stepIds": [
-          "rebind",
-          "export"
-        ],
-        "result": "passed",
-        "evidence": "恢复换机样例后重绑目录并核对引用和标签。验证资料包内原件字节、相对图片与失联文件返回检查或跳过。"
+        "evidence": "沿用 v0.1.52 中内容未变的步骤核对记录。隔离桌面验证工具互调、创建文档前的确认与取消、单包和合集导入导出、收藏与卸载清理。"
       },
       {
         "guideId": "knowledge-agent",
@@ -88,7 +114,7 @@
           "write"
         ],
         "result": "passed",
-        "evidence": "在 Electron 里授权目录，核对敏感拦截、四类位置跳转、确认前文件变化拒写、新建目标目录与单步撤销。"
+        "evidence": "沿用 v0.1.52 中内容未变的步骤核对记录。在 Electron 里授权目录，核对敏感拦截、四类位置跳转、确认前文件变化拒写、新建目标目录与单步撤销。"
       },
       {
         "guideId": "knowledge-agent",
@@ -98,39 +124,7 @@
           "automatic"
         ],
         "result": "passed",
-        "evidence": "本机回环验证 Docling、视觉模型逐页处理和另存 Markdown。注入模拟服务验证 MinerU、敏感文件门禁、自动处理与取消。"
-      },
-      {
-        "guideId": "recycle-documents",
-        "stepIds": [
-          "open",
-          "read",
-          "restore",
-          "purge"
-        ],
-        "result": "passed",
-        "evidence": "隔离真实目录验证掉线、对账、重新定位、引用保护及 Linux 系统废纸篓。"
-      },
-      {
-        "guideId": "zip-archive-git",
-        "stepIds": [
-          "repository",
-          "filter",
-          "select-preview",
-          "pack"
-        ],
-        "result": "passed",
-        "evidence": "在 Vitest 与 Docker Linux 隔离桌面中验证读取分支、提交关键字（标题/正文/哈希多词 AND）模糊筛选、单列分页、跨页批量选择、仅看已选复核、深浅主题、850px 窄窗布局及按当前磁盘文件归档还原。"
-      },
-      {
-        "guideId": "dir-diff",
-        "stepIds": [
-          "compare-dirs",
-          "inspect-diff",
-          "git-tree"
-        ],
-        "result": "passed",
-        "evidence": "在 Vitest（tests/dir-diff.test.ts）与 Docker Linux 隔离桌面（tests/e2e/tools-and-marketplace.spec.ts）中验证双目录差异扫描、忽略噪声/.gitignore/换行与空白归一化、UTF-8/GB18030 解码、二进制与超大文件保护、符号链接跳过、Unified/Split 视图切换、.diff/Markdown/CSV 导出及资料目录外写保护，以及 Git 仓库根与子目录提交日期树、文件夹汇总、工作区未提交/已删除/未跟踪状态、分支快照切换、浅克隆提示与深浅窄窗布局。"
+        "evidence": "沿用 v0.1.52 中内容未变的步骤核对记录。本机回环验证 Docling、视觉模型逐页处理和另存 Markdown。注入模拟服务验证 MinerU、敏感文件门禁、自动处理与取消。"
       },
       {
         "guideId": "local-productivity-tools",
@@ -143,14 +137,11 @@
           "table"
         ],
         "result": "passed",
-        "evidence": "在 Vitest 与 Docker Linux 隔离桌面（tests/e2e/tools-and-marketplace.spec.ts）中验证配置对比新 Myers 引擎（5000 行大文本、hunk 折叠、词级高亮与 Unified/Split 切换）、五款内置纯前端工具离线包导出及动作总线回归。"
+        "evidence": "沿用 v0.1.52 中内容未变的步骤核对记录。在 Vitest 与 Docker Linux 隔离桌面（tests/e2e/tools-and-marketplace.spec.ts）中验证配置对比新 Myers 引擎（5000 行大文本、hunk 折叠、词级高亮与 Unified/Split 切换）、五款内置纯前端工具离线包导出及动作总线回归。"
       }
     ],
     "knownGaps": [
-      "未逐项人工核对第三方私有 Git 托管服务、企业凭据助手和系统授权对话框。",
-      "Windows x64 安装包（.exe）由 GitHub Actions 在 windows-2025 上构建并完成静默安装、资源校验与工具界面冒烟检查；应用内自动更新仍仅面向 macOS arm64，Windows 端请直接下载 .exe 手动安装升级。",
-      "从上一正式版经真实 GitHub 资产升级的结果须在发布后单独记录。",
-      "知识库未在 macOS 或 Windows 安装版中实测原生文件管理器、Office 或 WPS 编辑回写、系统授权及鼠标拖拽。未调用真实云端模型或生产解析服务。"
+      "未在 macOS 或 Windows 安装版实测系统授权和原生输入。未连接真实云端模型或第三方 MCP 客户端。"
     ]
   }
 }

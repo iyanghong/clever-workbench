@@ -1,14 +1,14 @@
 import { contextBridge, ipcRenderer } from 'electron';
-import type { DesktopAPI } from '../src/types';
-let flushHandler: (() => Promise<void>) | null = null;
-const waitingFlush = new Set<string>();
+import type { DesktopAPI, FlushHandler } from '../src/types';
+let flushHandler: FlushHandler | null = null;
+const waitingFlush = new Map<string, 'automatic-backup' | undefined>();
 function drainFlush() {
   if (!flushHandler) return;
   const handler = flushHandler;
-  for (const token of waitingFlush) {
+  for (const [token, reason] of waitingFlush) {
     waitingFlush.delete(token);
     void Promise.resolve()
-      .then(handler)
+      .then(() => handler(reason))
       .then(
         () => ipcRenderer.send('flushed', token, null),
         (cause) =>
@@ -21,8 +21,8 @@ function drainFlush() {
   }
 }
 // A close can arrive before React mounts its save coordinator.
-ipcRenderer.on('flush', (_event, token: string) => {
-  waitingFlush.add(token);
+ipcRenderer.on('flush', (_event, token: string, reason?: string) => {
+  waitingFlush.set(token, reason === 'automatic-backup' ? reason : undefined);
   drainFlush();
 });
 let generation = ipcRenderer.invoke('data-generation') as Promise<string>;
@@ -35,19 +35,16 @@ const call = async (channel: string, ...args: unknown[]) => {
 };
 const api: DesktopAPI = {
   localLedgerImport: {
+    legacyInfo: () => call('local-ledger-legacy-info'),
+    handleLegacy: (action, token) => call('local-ledger-legacy-handle', action, token),
     state: () => call('local-ledger-state'),
-    settings: () => call('analysis-model-settings'),
-    installOllama: () => call('analysis-model-install'),
-    detectOllama: () => call('analysis-model-detect'),
-    selectModel: (model) => call('analysis-model-select', model),
-    testService: (draft, stage) => call('analysis-service-test', draft, stage),
-    saveService: (draft) => call('analysis-service-save', draft),
-    removeService: () => call('analysis-service-remove'),
-    analyzeRemote: (permission) => call('analysis-remote-file', permission),
+    prepare: (input) => call('local-ledger-prepare', input),
+    plan: (input) => call('local-ledger-plan', input),
+    refine: (input) => call('local-ledger-refine', input),
+    undo: (id, token) => call('local-ledger-undo', id, token),
+    stopRefinement: (id) => call('local-ledger-stop', id),
+    recover: (id) => call('local-ledger-recover', id),
     sources: (id, sourceIds) => call('local-ledger-sources', id, sourceIds),
-    startOllama: () => call('local-ollama-start'),
-    downloadModel: (model) => call('local-ollama-download', model),
-    cancelDownload: () => call('local-ollama-cancel'),
     chooseFile: (input) => call('local-ledger-choose', input),
     analyze: (input) => call('local-ledger-analyze', input),
     cancel: (id) => call('local-ledger-cancel', id),
@@ -121,13 +118,22 @@ const api: DesktopAPI = {
       call('agent-session-model', id, providerId, model),
     deleteSession: (id) => call('agent-session-delete', id),
     clearSessions: () => call('agent-sessions-clear'),
+    attach: (sessionId, name, bytes) => call('agent-attach', sessionId, name, bytes),
+    removeAttachment: (sessionId, id) => call('agent-attachment-remove', sessionId, id),
+    mcpControl: (action, client) => call('agent-mcp', action, client),
     sendMessage: (input) => call('agent-message-send', input),
     continueTurn: (sessionId) => call('agent-turn-continue', sessionId),
     stopTurn: (sessionId) => call('agent-turn-stop', sessionId),
-    respondApproval: (token, approved, target) =>
-      call('agent-approval-respond', token, approved, target),
+    answerQuestions: (id, answers) => call('agent-answer', id, answers),
+    previewApproval: (token, edits) => call('agent-approval-preview', token, edits),
+    retryMessage: (id, msg, text, keep, allow) =>
+      call('agent-message-retry', id, msg, text, keep, allow),
+    respondApproval: (token, approved, target, edits) =>
+      call('agent-approval-respond', token, approved, target, edits),
+    undoLedger: (id, token) => call('agent-ledger-undo', id, token),
     undoDocumentPatch: (sessionId, token) => call('agent-doc-patch-undo', sessionId, token),
-    activateUiCard: (sessionId, cardId) => call('agent-ui-card-activate', sessionId, cardId),
+    activateUiCard: (sessionId, cardId, current) =>
+      call('agent-ui-card-activate', sessionId, cardId, current),
     onEvent(handler) {
       const listener = (_event: unknown, value: Parameters<typeof handler>[0]) => handler(value);
       ipcRenderer.on('agent-event', listener);

@@ -20,6 +20,7 @@ const labels: Record<TextOperation, string> = {
   join: '用连接符合并所有行',
 };
 
+import { useToolLink } from '../../../src/live-tool';
 export default function TextTransformPage({ launch }: ToolPageProps) {
   const initial: Partial<Launch> = launch ?? {};
   const [input, setInput] = useState(initial.input ?? ''),
@@ -44,6 +45,14 @@ export default function TextTransformPage({ launch }: ToolPageProps) {
       setError(cause instanceof Error ? cause.message : String(cause));
     }
   };
+  useToolLink<Launch>('text-transform', '批量文本处理', { input, operation, options }, (next) => {
+    if (next.input !== undefined) setInput(next.input);
+    if (next.operation !== undefined) setOperation(next.operation);
+    if (next.options !== undefined) setOptions({ ...options, ...next.options });
+    setOutput('');
+    setStats('');
+    setError('');
+  });
   return (
     <div className="utility-tool">
       <PageHeading

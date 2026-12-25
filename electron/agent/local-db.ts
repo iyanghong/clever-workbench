@@ -51,12 +51,16 @@ function rowToSummary(row: Record<string, unknown>): AgentSessionSummary {
   };
 }
 
+function turnJson({ timeline, usage, attachments, toolContext }: AgentMessage) {
+  return JSON.stringify({ timeline, usage, attachments, toolContext });
+}
 function rowToMessage(row: Record<string, unknown>): AgentMessage {
   return {
     id: String(row.id),
     sessionId: String(row.sessionId),
     role: row.role === 'user' ? 'user' : 'assistant',
     content: String(row.content ?? ''),
+    ...JSON.parse(String(row.turnJson || '{}')),
     pageContext: row.pageContextJson ? JSON.parse(String(row.pageContextJson)) : null,
     mountedContexts: row.mountedContextsJson
       ? JSON.parse(String(row.mountedContextsJson))
@@ -161,6 +165,26 @@ export class AgentLocalDb {
         (c) => c.name,
       ),
     );
+    if (!msgCols.has('turnJson')) db.exec('ALTER TABLE agent_messages ADD COLUMN turnJson TEXT');
+    // A crash cannot leave interactive controls awaiting a process that no longer exists.
+    for (const row of db.prepare("SELECT * FROM agent_messages WHERE status='streaming'").all()) {
+      const msg = rowToMessage(row);
+      for (const block of msg.timeline ?? [])
+        if (block.kind === 'ask' && block.card.status === 'pending')
+          block.card.status = 'cancelled';
+      for (const card of msg.approvals ?? [])
+        if (card.status === 'pending') card.status = 'rejected';
+      for (const tc of msg.toolCalls ?? [])
+        if (tc.status === 'running' || tc.status === 'waiting_approval') tc.status = 'rejected';
+      db.prepare(
+        "UPDATE agent_messages SET status='stopped',turnJson=?,approvalsJson=?,toolCallsJson=? WHERE id=?",
+      ).run(
+        turnJson(msg),
+        JSON.stringify(msg.approvals ?? []),
+        JSON.stringify(msg.toolCalls ?? []),
+        msg.id,
+      );
+    }
     if (!msgCols.has('mountedContextsJson')) {
       db.exec('ALTER TABLE agent_messages ADD COLUMN mountedContextsJson TEXT');
     }
@@ -287,6 +311,23 @@ export class AgentLocalDb {
       .run(summary.slice(0, 32_000), compactedCount, Date.now(), id);
   }
 
+  truncate(id: string, msgId: string) {
+    this.db.exec('BEGIN');
+    try {
+      this.db
+        .prepare(
+          'DELETE FROM agent_messages WHERE sessionId=? AND seq>=(SELECT seq FROM agent_messages WHERE sessionId=? AND id=?)',
+        )
+        .run(id, id, msgId);
+      this.db
+        .prepare('UPDATE agent_sessions SET compactedSummary=NULL,compactedCount=0 WHERE id=?')
+        .run(id);
+      this.db.exec('COMMIT');
+    } catch (e) {
+      this.db.exec('ROLLBACK');
+      throw e;
+    }
+  }
   deleteSession(id: string) {
     this.db.prepare('DELETE FROM agent_sessions WHERE id=?').run(id);
   }
@@ -295,7 +336,9 @@ export class AgentLocalDb {
     this.db.exec('DELETE FROM agent_messages; DELETE FROM agent_sessions;');
   }
 
-  appendMessage(message: Omit<AgentMessage, 'id' | 'createdAt'> & { id?: string; createdAt?: number }): AgentMessage {
+  appendMessage(
+    message: Omit<AgentMessage, 'id' | 'createdAt'> & { id?: string; createdAt?: number },
+  ): AgentMessage {
     const id = message.id ?? randomUUID();
     const createdAt = message.createdAt ?? Date.now();
     const row = this.db
@@ -306,8 +349,8 @@ export class AgentLocalDb {
     const content = message.content.slice(0, MAX_MESSAGE_CONTENT_CHARS);
     this.db
       .prepare(
-        `INSERT INTO agent_messages (id,sessionId,seq,role,content,pageContextJson,mountedContextsJson,scopeLocked,citationsJson,toolCallsJson,approvalsJson,uiCardsJson,status,error,createdAt)
-         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+        `INSERT INTO agent_messages (id,sessionId,seq,role,content,pageContextJson,mountedContextsJson,scopeLocked,citationsJson,toolCallsJson,approvalsJson,uiCardsJson,turnJson,status,error,createdAt)
+         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
       )
       .run(
         id,
@@ -322,6 +365,7 @@ export class AgentLocalDb {
         toolCalls ? JSON.stringify(toolCalls) : null,
         message.approvals ? JSON.stringify(message.approvals) : null,
         message.uiCards ? JSON.stringify(message.uiCards) : null,
+        turnJson(message as AgentMessage),
         message.status ?? null,
         message.error ?? null,
         createdAt,
@@ -338,7 +382,7 @@ export class AgentLocalDb {
     this.db
       .prepare(
         `UPDATE agent_messages
-         SET content=?, citationsJson=?, toolCallsJson=?, approvalsJson=?, uiCardsJson=?, status=?, error=?
+         SET content=?, citationsJson=?, toolCallsJson=?, approvalsJson=?, uiCardsJson=?, turnJson=?, status=?, error=?
          WHERE id=? AND sessionId=?`,
       )
       .run(
@@ -347,6 +391,7 @@ export class AgentLocalDb {
         toolCalls ? JSON.stringify(toolCalls) : null,
         message.approvals ? JSON.stringify(message.approvals) : null,
         message.uiCards ? JSON.stringify(message.uiCards) : null,
+        turnJson(message as AgentMessage),
         message.status ?? null,
         message.error ?? null,
         message.id,
@@ -361,8 +406,7 @@ export class AgentLocalDb {
 
   getMeta(key: string): string | null {
     const row = this.db.prepare('SELECT value FROM knowledge_meta WHERE key=?').get(key) as
-      | { value: string }
-      | undefined;
+      { value: string } | undefined;
     return row ? row.value : null;
   }
 
@@ -465,9 +509,7 @@ export class AgentLocalDb {
 
   clearVectorsExceptModel(model: string, dims?: number) {
     if (dims !== undefined) {
-      this.db
-        .prepare('DELETE FROM knowledge_vectors WHERE model!=? OR dims!=?')
-        .run(model, dims);
+      this.db.prepare('DELETE FROM knowledge_vectors WHERE model!=? OR dims!=?').run(model, dims);
     } else {
       this.db.prepare('DELETE FROM knowledge_vectors WHERE model!=?').run(model);
     }
@@ -581,12 +623,7 @@ export class AgentLocalDb {
     filter?: { kind?: StoredChunk['kind']; systemId?: string },
     limit = 30,
   ): Array<{ chunk: StoredChunk; rank: number }> {
-    const rawTerms = query
-      .normalize('NFKC')
-      .trim()
-      .split(/\s+/)
-      .filter(Boolean)
-      .slice(0, 12);
+    const rawTerms = query.normalize('NFKC').trim().split(/\s+/).filter(Boolean).slice(0, 12);
     if (!rawTerms.length) return [];
 
     // Expand natural unspaced Chinese sentences (e.g. "上次线上超时怎么排查的") into overlapping CJK tokens.
@@ -670,7 +707,9 @@ export class AgentLocalDb {
       .all(...likeParams, limit * 2) as unknown as StoredChunk[];
     const scored = rows
       .map((chunk) => {
-        const hay = `${chunk.title} ${chunk.section} ${chunk.content}`.normalize('NFKC').toLowerCase();
+        const hay = `${chunk.title} ${chunk.section} ${chunk.content}`
+          .normalize('NFKC')
+          .toLowerCase();
         const hits = uniqueLike.filter((t) => hay.includes(t.toLowerCase())).length;
         return { chunk, hits };
       })

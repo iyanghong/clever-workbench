@@ -17,7 +17,7 @@ import { SourcesDialog } from './SourcesDialog';
 export type Offer = { source: ToolSource; entry: RegistryTool };
 function compatible(entry: RegistryTool, appVersion: string) {
   return (
-    entry.sdkVersion === 1 &&
+    [1, 2].includes(entry.sdkVersion) &&
     (!entry.minAppVersion || compareVersions(appVersion, entry.minAppVersion) >= 0)
   );
 }

@@ -56,7 +56,7 @@ test('新用户在默认知识空间创建带标签的笔记，文件是唯一�
   const again = open();
   try {
     expect(again.document(id)).toMatchObject({ markdown: '下一步', tags: ['部署'], systemId });
-    expect(again.db.prepare('PRAGMA user_version').get()?.user_version).toBe(17);
+    expect(again.db.prepare('PRAGMA user_version').get()?.user_version).toBe(18);
   } finally {
     again.close();
   }
@@ -388,6 +388,7 @@ test('敏感放行绑定文件指纹；受控读取、预览与调用原生入�
   expect(store.document(id).sensitivityStatus).toBe('approved');
   fs.writeFileSync(path.join(folder, '手册.md'), text + '\napi_key: fake');
   expect(() => kb.approve(id, meta.contentHash!)).toThrow();
+  expect(() => kb.ledgerSource(id)).toThrow(/更改|变化|修改/);
   await kb.refresh();
   await kb.parsePending();
   expect(store.document(id).sensitivityStatus).toBe('pending-review');
@@ -397,7 +398,8 @@ test('敏感放行绑定文件指纹；受控读取、预览与调用原生入�
   });
   expect(calls).toEqual(['排障.csv']);
   expect(path.basename(kb.ledgerSource(doc).filename)).toBe('排障.csv');
-  expect(() => kb.ledgerSource(id)).toThrow(/Word/);
+  // Markdown can enter local import preflight. Recognition still requires a separate grant.
+  expect(kb.ledgerSource(id).doc.sensitivityStatus).toBe('pending-review');
   const preview = kb.preview(doc, store.document(doc).contentHash!);
   const { text: readStream } = await import('node:stream/consumers');
   expect(await readStream(preview.stream)).toContain('数据库');

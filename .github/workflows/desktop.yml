@@ -46,7 +46,7 @@ jobs:
       - run: npm run setup:electron
       - name: Run macOS native unit tests
         if: runner.os == 'macOS'
-        run: npm test -- tests/analysis-models.test.ts tests/electron-test-isolation.test.ts tests/local-ollama-network.test.ts tests/vault-mac-unlock.test.ts
+        run: npm test -- tests/agent-providers.test.ts tests/electron-test-isolation.test.ts tests/ledger-import-controller.test.ts tests/vault-mac-unlock.test.ts
       - run: npm run build
       - name: Package macOS arm64
         if: runner.os == 'macOS'

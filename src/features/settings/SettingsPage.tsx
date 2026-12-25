@@ -25,7 +25,6 @@ import {
   masterPasswordActions,
   type MasterPasswordAction,
 } from './MasterPasswordDialog';
-import { AnalysisModels } from './AnalysisModels';
 import { AgentSettings } from '../agent/AgentSettings';
 import { AboutUpdate } from './AppUpdate';
 const message = (cause: unknown) =>
@@ -66,7 +65,7 @@ export function SettingsPage({ setContext, route }: ModuleProps) {
     if (
       !snapshot ||
       !route.section ||
-      !['appearance', 'vault', 'backup', 'about', 'guidance', 'models', 'agent'].includes(
+      !['appearance', 'vault', 'backup', 'about', 'guidance', 'agent'].includes(
         route.section,
       )
     )
@@ -597,12 +596,6 @@ export function SettingsPage({ setContext, route }: ModuleProps) {
                     </p>
                   </Card>
                 ),
-              },
-              {
-                key: 'models',
-                label: '分析模型',
-                disabled: Boolean(busy),
-                children: <AnalysisModels />,
               },
               {
                 key: 'agent',

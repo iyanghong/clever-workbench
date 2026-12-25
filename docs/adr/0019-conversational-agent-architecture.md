@@ -20,6 +20,6 @@
 
 - 启用云端对话或云端 Embedding 后，未被排除的技术文档、台账非凭据详情与工具结果将发送给用户指定的服务商；用户自行写在文档或备注正文中的敏感文字无法自动脱敏，需要借助敏感对象排除开关或本机 Ollama 自行把控。
 - 对话会话与向量索引不随完整加密备份迁移，换机后需按需重新索引并开启新会话，换取可控的备份体积与更少的敏感副本留存。
-- 首期写能力仅涵盖新建任务与新建技术文档，不支持编辑或删除已有记录（后续已有文档的受控局部修订、知识沉淀、四层检索与透明工作偏好扩展见 [ADR 0020](0020-workbench-knowledge-base-and-controlled-curation.md)）；二期本机 MCP 协议传输层不在首期交付。
+- 首期写能力仅涵盖新建任务与新建技术文档，不支持编辑或删除已有记录（后续已有文档的受控局部修订、知识沉淀、四层检索与透明工作偏好扩展见 [ADR 0020](0020-workbench-knowledge-base-and-controlled-curation.md)；Tool SDK v2 双向工具联动、台账双轨受控写入、编排与审批升级以及二期**本机 MCP 服务**落地见 [ADR 0022](0022-agent-tool-protocol-v2-and-local-mcp.md)）。
 
-参见[ADR 0020](0020-workbench-knowledge-base-and-controlled-curation.md)、[领域术语](../../CONTEXT.md)、[工具接入与动作总线](../tools.md)与[使用说明](../usage.md#工作台-agent)。
+参见[ADR 0020](0020-workbench-knowledge-base-and-controlled-curation.md)、[ADR 0022](0022-agent-tool-protocol-v2-and-local-mcp.md)、[领域术语](../../CONTEXT.md)、[工具接入与动作总线](../tools.md)与[使用说明](../usage.md#工作台-agent)。

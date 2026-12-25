@@ -75,6 +75,8 @@ CWB_UPDATE_ZIP="$PWD/release/Clever-Workbench-0.2.0-arm64.zip" npx vitest run te
 
 推送正式版本 tag 会启动 `Publish stable Release`（架构决策见 [ADR 0023](adr/0023-scenario-e2e-and-parallel-release-pipeline.md)）。工作流分三阶段并行执行：阶段 1 并行运行 `unit-tests`（Ubuntu 跨平台 Vitest 与操作指引检查）、`build-macos`（macOS 原生单测、打包 ZIP/DMG、原生签名/传输/asar 校验）与 `build-windows`（生产构建、NSIS 静默安装与离线资源校验）；阶段 2 直接复用已构建安装包，并行运行 `verify-macos`（3 个并行分片覆盖全部 11 个场景化安装版 E2E，`--retries=1`）与 `verify-windows`（安装版 `@smoke` 核心冒烟，覆盖工作台壳、台账、知识笔记与工具）；阶段 3 在 `publish` 合并双端产出并生成统一 `SHA256SUMS`，创建 Draft，上传 ZIP、DMG、EXE、SHA256SUMS，通过 Release 数字 ID 读取草稿，核对远程资产名称、大小和上传状态，最后发布为 latest。中途失败保留 Draft，客户端无法发现半成品；重新运行本地发布脚本恢复同一未完成版本时仅重试失败阶段（`rerun-failed-jobs`），不重复构建已通过的产物。私有仓库发布后仍仅对有权限的用户可读。
 
+从 v0.1.53 起，发布工作流还会在 macOS 解包和 Windows 静默安装后运行 `scripts/verify-agent-assets.mjs`，核对 SDK v2 内置工具包、主进程及沙箱资源和包外 MCP 桥接脚本。台账智能导入和工作台 Agent 共用模型服务，macOS 上的模型测试使用隔离服务。
+
 对于尚未公开且原桌面用例依赖已安装 Ollama 的标签，可从 `master` 手动触发同一工作流，填写原标签并勾选安装 Ollama CLI。安装只发生在验证机上，安装包内容与全部测试仍取自指定标签。
 
 目标版本在 Draft 阶段不会成为客户端固定仓库的正式 `latest`，因此不能在公开前宣称完成该目标版本的无替身 GitHub 网络升级验收。下载可靠性修复按 [ADR 0015](adr/0015-recover-release-downloads-with-verified-resume.md) 在公开前验证固定包、断流恢复和安全边界；按 [ADR 0016](adr/0016-verify-real-github-updates-after-publication.md) 在公开后立即用隔离旧安装版完成真实私有 GitHub 下载、备份、替换和健康或人工处理验收。发布说明分别标明两阶段结果。若公开后发现可复现的严重资料或安装风险，暂停问题版作为自动更新目标并公告，再使用新版本号修复；不改写已发布标签或资产。

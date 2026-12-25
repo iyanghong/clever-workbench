@@ -18,6 +18,7 @@ import { findTool, registeredTools } from './registry';
 import { ExternalTool } from './ExternalTool';
 import { ExternalIcon } from './ToolIcon';
 import { Marketplace, findUpdate, type Offer } from './Marketplace';
+import { useAgentLauncher } from '../agent/AgentLauncher';
 import { useVault } from '../vault/VaultProvider';
 import { Dialog } from '../../shared/Dialog';
 import { InstallDialog, ToolDetails } from './ToolDialogs';
@@ -155,6 +156,7 @@ export function ToolsPage({ route, navigate, setContext, registerFlush }: Module
         .toLowerCase()
         .includes(query.trim().toLowerCase()),
   );
+  const { launch } = useAgentLauncher();
   const current = external ?? selected;
   return (
     <main className="main tools-page" aria-busy={!snapshot && !error}>
@@ -177,6 +179,20 @@ export function ToolsPage({ route, navigate, setContext, registerFlush }: Module
         </div>
         <div className="spacer" />
         {external && <Tag>离线沙箱 · v{external.version}</Tag>}
+        {current && (!external || external.sdkVersion === 2) && (
+          <Button
+            onClick={() =>
+              void launch({
+                prompt:
+                  '请帮我分析「' +
+                  (selected?.title ?? external?.name) +
+                  '」当前输入，并给出操作建议。',
+              })
+            }
+          >
+            交给 Agent
+          </Button>
+        )}
         {current && favorite(current.id)}
       </header>
       <div className={'tools-content' + (external ? ' sandbox-content' : '')}>

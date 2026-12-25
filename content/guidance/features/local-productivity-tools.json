@@ -2,10 +2,15 @@
   "schemaVersion": 1,
   "kind": "feature",
   "id": "local-productivity-tools",
-  "revision": 3,
+  "revision": 4,
   "title": "使用本地效率工具处理配置与数据",
-  "platforms": ["darwin", "win32"],
-  "placements": ["tools"],
+  "platforms": [
+    "darwin",
+    "win32"
+  ],
+  "placements": [
+    "tools"
+  ],
   "purpose": "在本机完成配置对比、JSON 处理、时间与 Cron 换算、批量文本整理及 CSV／JSON 转换。",
   "prerequisites": {
     "items": [
@@ -14,7 +19,10 @@
     ],
     "notApplicableReason": ""
   },
-  "entry": { "label": "工具 → 我的工具 → 选择对应工具卡片", "target": "tools" },
+  "entry": {
+    "label": "工具 → 我的工具 → 选择对应工具卡片",
+    "target": "tools"
+  },
   "steps": [
     {
       "id": "open",
@@ -51,6 +59,12 @@
       "title": "转换表格数据",
       "action": "在“表格数据转换”选择 CSV → JSON 或 JSON → CSV，确认分隔符和表头设置，粘贴数据后点击“转换数据”。",
       "expectedResult": "显示转换结果与行、列统计；引号、字段内换行和转义双引号得到保留，列数不一致或 JSON 结构混用时提示错误。"
+    },
+    {
+      "id": "agent",
+      "title": "带着输入继续提问",
+      "action": "点击“交给 Agent”，检查当前工具标签和预填的提问。需要去掉输入摘要时，点击标签上的 ×。",
+      "expectedResult": "发送前可编辑。使用“应用到当前工具”回填时，工具页保持打开。"
     }
   ],
   "completion": "得到可复制的对比、格式、时间、文本或表格处理结果，原始输入未写入工作台资料库。",

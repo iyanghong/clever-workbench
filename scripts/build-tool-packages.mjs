@@ -49,7 +49,8 @@ export async function buildToolPackages(tools) {
     if (script.text.includes('window.desktop')) throw Error(tool.id + ' 包含未适配的工作台接口。');
     const manifest = {
       schemaVersion: 1,
-      sdkVersion: 1,
+      sdkVersion: tool.actions ? 2 : 1,
+      ...(tool.actions ? { minAppVersion: '0.1.53' } : {}),
       id: tool.id,
       name: tool.title,
       version,

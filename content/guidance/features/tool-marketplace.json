@@ -2,10 +2,15 @@
   "schemaVersion": 1,
   "kind": "feature",
   "id": "tool-marketplace",
-  "revision": 1,
+  "revision": 2,
   "title": "从工具广场安装工具或离线分享",
-  "platforms": ["darwin", "win32"],
-  "placements": ["tools"],
+  "platforms": [
+    "darwin",
+    "win32"
+  ],
+  "placements": [
+    "tools"
+  ],
   "purpose": "从官方或团队 Git 仓库选择工具，也可以用离线包在不同电脑之间分享工具。",
   "prerequisites": {
     "items": [
@@ -14,7 +19,10 @@
     ],
     "notApplicableReason": ""
   },
-  "entry": { "label": "工具 → 工具广场", "target": "tools" },
+  "entry": {
+    "label": "工具 → 工具广场",
+    "target": "tools"
+  },
   "steps": [
     {
       "id": "browse",
@@ -57,6 +65,12 @@
       "title": "卸载外部工具",
       "action": "需要保留偏好时，先在“设置 → 备份与恢复”导出完整备份。再从工具卡片的更多操作中选择“卸载”，核对名称并点“确认卸载”。",
       "expectedResult": "该工具的安装包、偏好及首页收藏一并移除。内置工具不能单独卸载。"
+    },
+    {
+      "id": "agent-grants",
+      "title": "选择允许 Agent 调用的动作",
+      "action": "安装后在“设置 → 工作台 Agent”按动作选择允许的读取与写入。",
+      "expectedResult": "新装外部工具默认关闭。工具间转调也会检查授权，写入仍会提示确认。"
     }
   ],
   "completion": "可以从“我的工具”打开已安装的工具，也可以在另一台电脑导入分享包离线使用。",

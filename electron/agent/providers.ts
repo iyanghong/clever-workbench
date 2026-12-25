@@ -30,7 +30,7 @@ export type ChatToolCall = {
 
 export type ProviderChatMessage =
   | { role: 'system'; content: string }
-  | { role: 'user'; content: string }
+  | { role: 'user'; content: string; images?: { mime: string; data: string }[] }
   | { role: 'assistant'; content: string; toolCalls?: ChatToolCall[] }
   | { role: 'tool'; toolCallId: string; name: string; content: string; isError?: boolean };
 
@@ -44,20 +44,20 @@ export type StreamChatRequest = {
   maxTokens?: number;
   temperature?: number;
   signal: AbortSignal;
+  capabilities?: import('../../src/agent-v2').ModelCapabilities;
+  onThinking?: (delta: string) => void;
   onDelta?: (delta: string) => void;
 };
 
 export type StreamChatResult = {
+  usage?: { input: number; output: number; cached: number };
   content: string;
   toolCalls: ChatToolCall[];
   finishReason: string;
 };
 
 export type EmbedCompatibilityMode =
-  | 'standard'
-  | 'single-string'
-  | 'multimodal-path'
-  | 'multimodal-body';
+  'standard' | 'single-string' | 'multimodal-path' | 'multimodal-body';
 
 export type EmbedRetryPolicy = {
   maxRetries?: number;
@@ -148,7 +148,9 @@ function safeNetworkError(status?: number, aborted?: boolean, detail?: string): 
   if (aborted) return new Error('模型请求已中止或超时。');
   if (status === 429) {
     const suffix = detail ? `（${detail}）` : '';
-    return new Error(`触发模型服务请求频率限制（HTTP 429）${suffix}，请稍候重试或点击补算剩余向量。`);
+    return new Error(
+      `触发模型服务请求频率限制（HTTP 429）${suffix}，请稍候重试或点击补算剩余向量。`,
+    );
   }
   if (status !== undefined) {
     const suffix = detail ? `（${detail}）` : '';
@@ -194,7 +196,10 @@ function sleepWithAbort(ms: number, signal: AbortSignal): Promise<void> {
 }
 
 function sanitizeErrorDetail(raw: string, apiKey?: string): string {
-  let clean = raw.replace(/[\r\n\t\x00-\x1f\x7f]+/g, ' ').replace(/\s+/g, ' ').trim();
+  let clean = raw
+    .replace(/[\r\n\t\x00-\x1f\x7f]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
   if (apiKey && apiKey.length >= 4) {
     clean = clean.split(apiKey).join('[REDACTED]');
   }
@@ -308,6 +313,17 @@ function toOpenAIMessages(messages: ProviderChatMessage[]) {
         content: msg.content,
       };
     }
+    if (msg.role === 'user' && msg.images?.length)
+      return {
+        role: 'user',
+        content: [
+          { type: 'text', text: msg.content },
+          ...msg.images.map((i) => ({
+            type: 'image_url',
+            image_url: { url: 'data:' + i.mime + ';base64,' + i.data },
+          })),
+        ],
+      };
     return { role: msg.role, content: msg.content };
   });
 }
@@ -326,7 +342,18 @@ function toAnthropicPayload(req: StreamChatRequest) {
       continue;
     }
     if (msg.role === 'user') {
-      rawMessages.push({ role: 'user', content: msg.content });
+      rawMessages.push({
+        role: 'user',
+        content: msg.images?.length
+          ? [
+              ...msg.images.map((i) => ({
+                type: 'image',
+                source: { type: 'base64', media_type: i.mime, data: i.data },
+              })),
+              { type: 'text', text: msg.content },
+            ]
+          : msg.content,
+      });
       continue;
     }
     if (msg.role === 'assistant') {
@@ -368,7 +395,19 @@ function toAnthropicPayload(req: StreamChatRequest) {
     max_tokens: req.maxTokens ?? 4096,
     ...(typeof req.temperature === 'number' ? { temperature: req.temperature } : {}),
     stream: true,
-    ...(systemParts.length ? { system: systemParts.join('\n\n') } : {}),
+    ...(systemParts.length
+      ? {
+          system: req.capabilities?.cache
+            ? [
+                {
+                  type: 'text',
+                  text: systemParts.join('\n\n'),
+                  cache_control: { type: 'ephemeral' },
+                },
+              ]
+            : systemParts.join('\n\n'),
+        }
+      : {}),
     messages,
     ...(req.tools.length
       ? {
@@ -382,9 +421,57 @@ function toAnthropicPayload(req: StreamChatRequest) {
   };
 }
 
+import { capabilitiesFor } from '../../src/agent-v2';
 export async function streamProviderChat(
   req: StreamChatRequest,
   send: typeof fetch = fetch,
+): Promise<StreamChatResult> {
+  const flags = req.capabilities ?? capabilitiesFor(req.model);
+  const usage = { input: 0, output: 0, cached: 0 };
+  function count(u: any) {
+    if (!u) return;
+    const n = (v: unknown) => (Number.isSafeInteger(v) && Number(v) > 0 ? Number(v) : 0);
+    usage.cached =
+      n(
+        u.prompt_tokens_details?.cached_tokens ??
+          u.input_tokens_details?.cached_tokens ??
+          u.cache_read_input_tokens,
+      ) || usage.cached;
+    usage.input =
+      n(u.prompt_tokens ?? u.input_tokens ?? u.prompt_eval_count) +
+        (req.protocol === 'anthropic' && u.input_tokens !== undefined
+          ? usage.cached + n(u.cache_creation_input_tokens)
+          : 0) || usage.input;
+    usage.output = n(u.completion_tokens ?? u.output_tokens ?? u.eval_count) || usage.output;
+  }
+  const chatFetch: typeof fetch = async (url, init) => {
+    for (let attempt = 0; ; attempt++) {
+      init?.signal?.throwIfAborted();
+      const response = await send(url, init);
+      if (attempt >= 2 || (response.status !== 429 && response.status < 500)) return response;
+      await response.body?.cancel().catch(() => {});
+      await sleepWithAbort(
+        parseRetryAfterMs(response.headers.get('retry-after')) ?? 500 * 2 ** attempt,
+        init?.signal ?? req.signal,
+      );
+    }
+  };
+  const result = await streamChat(
+    { ...req, capabilities: flags },
+    chatFetch,
+    count,
+    (s: unknown) => {
+      if (flags.thinking && typeof s === 'string' && s) req.onThinking?.(s);
+    },
+  );
+  return usage.input || usage.output ? { ...result, usage } : result;
+}
+
+async function streamChat(
+  req: StreamChatRequest,
+  send: typeof fetch,
+  count: (usage: unknown) => void,
+  think: (s: unknown) => void,
 ): Promise<StreamChatResult> {
   const baseUrl = validateProviderUrl(req.baseUrl);
   const timeout = AbortSignal.timeout(180_000);
@@ -397,6 +484,8 @@ export async function streamProviderChat(
       : baseUrl.endsWith('/chat/completions')
         ? baseUrl
         : `${baseUrl}/chat/completions`;
+    const effort = req.capabilities?.effort !== 'auto' ? req.capabilities?.effort : undefined;
+    const cache = req.capabilities?.cache ? { prompt_cache_key: 'cwb-agent-v2' } : {};
     const bodyPayload = isResponsesApi
       ? (() => {
           const instructions = req.messages
@@ -407,7 +496,18 @@ export async function streamProviderChat(
           for (const m of req.messages) {
             if (m.role === 'system') continue;
             if (m.role === 'user') {
-              input.push({ role: 'user', content: m.content });
+              input.push({
+                role: 'user',
+                content: m.images?.length
+                  ? [
+                      { type: 'input_text', text: m.content },
+                      ...m.images.map((i) => ({
+                        type: 'input_image',
+                        image_url: 'data:' + i.mime + ';base64,' + i.data,
+                      })),
+                    ]
+                  : m.content,
+              });
             } else if (m.role === 'assistant') {
               if (m.content) input.push({ role: 'assistant', content: m.content });
               for (const tc of m.toolCalls ?? []) {
@@ -429,6 +529,8 @@ export async function streamProviderChat(
           return {
             model: req.model,
             stream: true,
+            ...cache,
+            ...(effort ? { reasoning: { effort } } : {}),
             ...(instructions ? { instructions } : {}),
             input,
             ...(req.maxTokens ? { max_output_tokens: req.maxTokens } : {}),
@@ -448,6 +550,9 @@ export async function streamProviderChat(
       : {
           model: req.model,
           stream: true,
+          ...cache,
+          ...(effort ? { reasoning_effort: effort } : {}),
+          stream_options: { include_usage: true },
           messages: toOpenAIMessages(req.messages),
           ...(req.maxTokens ? { max_tokens: req.maxTokens } : {}),
           ...(typeof req.temperature === 'number' ? { temperature: req.temperature } : {}),
@@ -498,6 +603,7 @@ export async function streamProviderChat(
           if (cause instanceof Error && cause.message.includes('安全体积')) throw cause;
           throw safeNetworkError(undefined, signal.aborted);
         }
+        count(data?.usage);
         let textContent = typeof data?.output_text === 'string' ? data.output_text : '';
         const toolCalls: ChatToolCall[] = [];
         for (const item of Array.isArray(data?.output) ? data.output : []) {
@@ -514,7 +620,11 @@ export async function streamProviderChat(
           }
         }
         if (textContent) req.onDelta?.(textContent);
-        return { content: textContent, toolCalls, finishReason: String(data?.status ?? 'completed') };
+        return {
+          content: textContent,
+          toolCalls,
+          finishReason: String(data?.status ?? 'completed'),
+        };
       }
       let content = '';
       let finishReason = 'stop';
@@ -530,6 +640,8 @@ export async function streamProviderChat(
           } catch {
             return;
           }
+          count(parsed.response?.usage);
+          if (parsed.type === 'response.reasoning_summary_text.delta') think(parsed.delta);
           if (parsed.type === 'response.output_text.delta' && typeof parsed.delta === 'string') {
             content += parsed.delta;
             req.onDelta?.(parsed.delta);
@@ -574,8 +686,11 @@ export async function streamProviderChat(
         if (cause instanceof Error && cause.message.includes('安全体积')) throw cause;
         throw safeNetworkError(undefined, signal.aborted);
       }
+      count(data?.usage);
       const choice = data?.choices?.[0];
-      const textContent = typeof choice?.message?.content === 'string' ? choice.message.content : '';
+      think(choice?.message?.reasoning_content ?? choice?.message?.reasoning);
+      const textContent =
+        typeof choice?.message?.content === 'string' ? choice.message.content : '';
       if (textContent) req.onDelta?.(textContent);
       const toolCalls: ChatToolCall[] = Array.isArray(choice?.message?.tool_calls)
         ? choice.message.tool_calls.map((tc: any, idx: number) => ({
@@ -605,10 +720,12 @@ export async function streamProviderChat(
         } catch {
           return;
         }
+        count(parsed?.usage);
         const choice = parsed?.choices?.[0];
         if (!choice) return;
         if (choice.finish_reason) finishReason = String(choice.finish_reason);
         const delta = choice.delta;
+        think(delta?.reasoning_content ?? delta?.reasoning);
         if (typeof delta?.content === 'string' && delta.content) {
           content += delta.content;
           req.onDelta?.(delta.content);
@@ -683,7 +800,9 @@ export async function streamProviderChat(
       if (data?.type === 'error') throw new Error('Anthropic 服务返回错误响应，请检查模型与配额。');
       let textContent = '';
       const toolCalls: ChatToolCall[] = [];
+      count(data?.usage);
       for (const block of Array.isArray(data?.content) ? data.content : []) {
+        think(block?.thinking);
         if (block?.type === 'text' && typeof block.text === 'string') {
           textContent += block.text;
           req.onDelta?.(block.text);
@@ -726,6 +845,8 @@ export async function streamProviderChat(
           streamError = true;
           return;
         }
+        count(parsed.message?.usage ?? parsed.usage);
+        think(parsed.content_block?.thinking ?? parsed.delta?.thinking);
         if (parsed.type === 'content_block_start') {
           const block = parsed.content_block;
           const idx = Number(parsed.index ?? 0);
@@ -799,7 +920,13 @@ export async function streamProviderChat(
                     function: { name: c.name, arguments: c.arguments },
                   })),
                 }
-              : { role: m.role, content: m.content },
+              : {
+                  role: m.role,
+                  content: m.content,
+                  ...(m.role === 'user' && m.images?.length
+                    ? { images: m.images.map((i) => i.data) }
+                    : {}),
+                },
         ),
         ...(req.tools.length
           ? {
@@ -834,6 +961,8 @@ export async function streamProviderChat(
       } catch {
         return;
       }
+      count(parsed);
+      think(parsed?.message?.thinking);
       if (typeof parsed?.message?.content === 'string' && parsed.message.content) {
         content += parsed.message.content;
         req.onDelta?.(parsed.message.content);
@@ -1000,7 +1129,8 @@ export async function embedProviderTexts(
         return { ok: false as const, ...httpErr };
       }
       const text = await response.text();
-      if (Buffer.byteLength(text) > MAX_EMBED_BYTES) throw new Error('向量服务响应超过安全体积限制。');
+      if (Buffer.byteLength(text) > MAX_EMBED_BYTES)
+        throw new Error('向量服务响应超过安全体积限制。');
       let parsed: any;
       try {
         parsed = JSON.parse(text);
@@ -1030,10 +1160,7 @@ export async function embedProviderTexts(
       : `${baseUrl}/embeddings`;
   const multimodalEndpoint = explicitMultimodal ? baseUrl : `${standardEndpoint}/multimodal`;
 
-  const embedSingle = async (
-    mode: Exclude<EmbedCompatibilityMode, 'standard'>,
-    item: string,
-  ) => {
+  const embedSingle = async (mode: Exclude<EmbedCompatibilityMode, 'standard'>, item: string) => {
     if (mode === 'multimodal-path') {
       return postEmbed(
         multimodalEndpoint,
@@ -1207,6 +1334,7 @@ export async function rerankProviderDocuments(
   return normalized;
 }
 
+import { modelFlags } from './portable';
 function rowToProvider(row: Record<string, unknown>): ModelProvider {
   return {
     id: String(row.id),
@@ -1214,6 +1342,7 @@ function rowToProvider(row: Record<string, unknown>): ModelProvider {
     protocol: row.protocol as ModelProviderProtocol,
     baseUrl: String(row.baseUrl),
     models: JSON.parse(String(row.modelsJson)),
+    capabilities: JSON.parse(String(row.capabilitiesJson)),
     defaultModel: String(row.defaultModel),
     contextWindow: Number(row.contextWindow),
     enabled: Boolean(row.enabled),
@@ -1318,6 +1447,15 @@ export class ModelProviderStore {
           current?.createdAt ?? now,
           now,
         );
+      const overrides =
+        draft.capabilities === undefined
+          ? Object.fromEntries(
+              Object.entries(current?.capabilities ?? {}).filter(([id]) => models.includes(id)),
+            )
+          : draft.capabilities;
+      this.db
+        .prepare('UPDATE model_providers SET capabilitiesJson=? WHERE id=?')
+        .run(JSON.stringify(modelFlags(overrides, models)), id);
       if (sealed) {
         this.db
           .prepare(

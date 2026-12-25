@@ -1,24 +1,14 @@
-import fs from 'node:fs/promises';
+import { readBytes } from './knowledge/files';
 import path from 'node:path';
 import { Readable } from 'node:stream';
 import ExcelJS from 'exceljs';
 import { officeXml } from './knowledge/office-archive';
-import {
-  passwordLabel,
-  unsupportedLabel,
-  privateKeyStart,
-  urlCredentials,
-  queryCredentials,
-} from './knowledge/sensitive';
+import { redactLedger, sourceWriter } from './ledger-import-redaction';
 import { XMLParser, XMLValidator } from 'fast-xml-parser';
-import type { ImportSource } from '../src/ledger-import-types';
 import type { ParsedLedgerFile } from './ledger-import-source';
 export { publicImportSources, type ParsedLedgerFile } from './ledger-import-source';
 
 const maxFile = 20 * 1024 ** 2;
-const maxCells = 50_000;
-const fieldLabel =
-  /^(?:名称|系统|服务器|资源|账号|用户名|用户|密码|口令|地址|IP|环境|端口|用途|角色|备注|说明|url|name|username|password|address|port|environment)$/i;
 
 async function inspectOffice(buffer: Buffer, document: boolean) {
   const parts = await officeXml(
@@ -34,36 +24,19 @@ export async function parseLedgerFile(filename: string): Promise<ParsedLedgerFil
   const extension = path.extname(filename).toLowerCase();
   if (!['.xlsx', '.docx', '.csv'].includes(extension))
     throw new Error('请选择 .xlsx、.docx 或 .csv 文件。');
-  const handle = await fs.open(filename, 'r');
-  let buffer: Buffer;
-  try {
-    const stat = await handle.stat();
-    if (!stat.isFile() || stat.size > maxFile) throw new Error('请选择 20 MB 以内的普通文件。');
-    buffer = Buffer.alloc(stat.size + 1);
-    let offset = 0;
-    while (offset < buffer.length) {
-      const { bytesRead } = await handle.read(buffer, offset, buffer.length - offset);
-      if (!bytesRead) break;
-      offset += bytesRead;
-    }
-    if (offset > stat.size) throw new Error('文件在读取时发生变化，请重新选择。');
-    buffer = buffer.subarray(0, offset);
-  } finally {
-    await handle.close();
-  }
+  const { bytes: buffer } = readBytes(filename, maxFile);
+  return parseLedgerTable(filename, buffer);
+}
+
+export async function parseLedgerTable(filename: string, buffer: Buffer) {
+  const extension = path.extname(filename).toLowerCase();
   const file: ParsedLedgerFile = {
     filename: path.basename(filename),
     sources: [],
     blocks: [],
     warnings: [],
   };
-  const add = (text: string, location: string) => {
-    if (file.sources.length >= maxCells || text.length > 12_000)
-      throw new Error('文档内容过多或单项过长，请拆分后重试。');
-    const id = `s${file.sources.length + 1}`;
-    file.sources.push({ id, location, text });
-    return id;
-  };
+  const add = sourceWriter(file);
   const addLink = (target: string, parentId: string, location: string) => {
     add(target, `${location}（超链接）`);
     Object.assign(file.sources.at(-1)!, { parentId, origin: 'hyperlink' });
@@ -245,86 +218,6 @@ export async function parseLedgerFile(filename: string): Promise<ParsedLedgerFil
       file.warnings.push('隐藏工作表未纳入分析，请在源文件中确认是否需要显示后重新导入。');
   }
   if (!file.sources.some((source) => source.text.trim()))
-    throw new Error('文件中没有可读取的文字或表格；图片和扫描件暂不支持。');
-  const byId = new Map(file.sources.map((source) => [source.id, source]));
-  const mark = (id: string | undefined, hidden: ImportSource['hidden']) => {
-    const item = id ? byId.get(id) : undefined;
-    if (item?.text) item.hidden = hidden;
-  };
-  for (const block of file.blocks) {
-    for (let r = 0; r < block.rows.length; r++) {
-      const row = block.rows[r];
-      row.forEach((id, column) => {
-        const label =
-          byId
-            .get(id)
-            ?.text.trim()
-            .replace(/[：:]$/, '') ?? '';
-        const hidden = passwordLabel.test(label)
-          ? 'password'
-          : unsupportedLabel.test(label)
-            ? 'unsupported'
-            : null;
-        if (!hidden) return;
-        if (
-          column === 0 &&
-          row.length === 2 &&
-          !fieldLabel.test(byId.get(row[1])?.text.trim() ?? '')
-        ) {
-          mark(row[1], hidden);
-          return;
-        }
-        if (r === 0 || r === 1)
-          for (const next of block.rows.slice(r + 1)) mark(next[column], hidden);
-      });
-    }
-  }
-  let privateKey = false;
-  for (const source of [...file.sources]) {
-    if (privateKeyStart.test(source.text)) privateKey = true;
-    if (privateKey) {
-      source.hidden = 'unsupported';
-      if (/-----END [^-]*PRIVATE KEY-----/.test(source.text)) privateKey = false;
-      continue;
-    }
-    if (source.hidden) continue;
-    const pattern =
-      /(?:密码|口令|password|passwd|pwd)\s*[：:]\s*(?:[“"]([^”"\r\n]+)[”"]|([^\s，；;,\r\n]+))/gi;
-    const replacements: [string, string][] = [];
-    for (const match of source.text.matchAll(pattern)) {
-      const secret = match[1] ?? match[2];
-      const id = add(secret, `${source.location}（密码）`);
-      file.sources.at(-1)!.parentId = source.id;
-      byId.set(id, file.sources.at(-1)!);
-      mark(id, 'password');
-      replacements.push([match[0], match[0].replace(secret, `〔密码来源 ${id}〕`)]);
-    }
-    if (replacements.length) {
-      let value = source.text;
-      for (const [secret, replacement] of replacements)
-        value = value.split(secret).join(replacement);
-      source.text = value;
-    }
-    const unsupported = [
-      ...source.text.matchAll(
-        /(?:token|api[_-]?key|私钥|令牌|密钥)\s*[：:=]\s*(?:[“"]([^”"\r\n]+)[”"]|([^\s，；;,\r\n]+))/gi,
-      ),
-      ...source.text.matchAll(urlCredentials),
-      ...source.text.matchAll(queryCredentials),
-    ];
-    if (unsupported.length) {
-      source.hidden = 'unsupported';
-      for (const match of unsupported) {
-        const id = add(match[1] ?? match[2], `${source.location}（不支持的凭据）`);
-        file.sources.at(-1)!.parentId = source.id;
-        byId.set(id, file.sources.at(-1)!);
-        mark(id, 'unsupported');
-      }
-    }
-  }
-  if (file.sources.some((source) => source.hidden === 'unsupported'))
-    file.warnings.push('发现 Token、私钥、密钥或地址内嵌凭据；本次不导入，且不会写入普通备注。');
-  if (privateKey)
-    file.warnings.push('私钥块缺少结束标记，其后内容未参与识别，请修正原文件后重试。');
-  return file;
+    throw new Error('文件中没有可读取的文字或表格，请将扫描页另存为图片后导入。');
+  return redactLedger(file);
 }

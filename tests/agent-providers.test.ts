@@ -30,10 +30,11 @@ function tempStore() {
   return { dir, store };
 }
 
-test('SQLite 升级至 v17 并保留默认保守 Agent 策略，高版本数据库明确拒绝', () => {
+test('SQLite 升级至 v18 并保留默认保守 Agent 策略，高版本数据库明确拒绝', () => {
   const { dir, store } = tempStore();
-  expect(schemaVersion).toBe(17);
-  expect(store.db.prepare('PRAGMA user_version').get()?.user_version).toBe(17);
+  expect(schemaVersion).toBe(18);
+  expect(store.db.prepare('PRAGMA user_version').get()?.user_version).toBe(18);
+  expect(store.db.prepare('SELECT capabilitiesJson FROM model_providers').all()).toEqual([]);
   const tables = store.db
     .prepare("SELECT name FROM sqlite_master WHERE type='table'")
     .all()
@@ -41,7 +42,7 @@ test('SQLite 升级至 v17 并保留默认保守 Agent 策略，高版本数据�
   expect(tables).toEqual(
     expect.arrayContaining(['model_providers', 'model_provider_secrets', 'agent_settings']),
   );
-  store.db.exec('PRAGMA user_version=18');
+  store.db.exec('PRAGMA user_version=19');
   store.close();
   expect(() => new Store(dir)).toThrow(/更新版本/);
 });
@@ -788,12 +789,110 @@ test('Embedding 遇 HTTP 429 自动退避重试、共享冷却与限流提示脱
     },
     async () => {
       setTimeout(() => ac.abort(), 15);
-      return new Response(
-        JSON.stringify({ error: { code: 'RateLimit', message: 'slow down' } }),
-        { status: 429, headers: { 'Content-Type': 'application/json', 'Retry-After': '30' } },
-      );
+      return new Response(JSON.stringify({ error: { code: 'RateLimit', message: 'slow down' } }), {
+        status: 429,
+        headers: { 'Content-Type': 'application/json', 'Retry-After': '30' },
+      });
     },
   );
   await expect(pending).rejects.toThrow(/中止|超时/);
   expect(Date.now() - started).toBeLessThan(1000);
 });
+
+test('Chat 瞬态错误后只重试未开始的请求，保留思考、命中缓存数和正文', async () => {
+  const thinking: string[] = [];
+  let count = 0;
+  const result = await streamProviderChat(
+    {
+      protocol: 'openai-compatible',
+      model: 'gpt-5',
+      baseUrl: 'http://localhost:8080',
+      messages: [],
+      tools: [],
+      signal: new AbortController().signal,
+      onThinking: (s) => thinking.push(s),
+    },
+    async (_, init) => {
+      if (count++ < 2)
+        return new Response('', {
+          status: count === 1 ? 429 : 502,
+          headers: { 'retry-after': '0' },
+        });
+      expect(JSON.parse(String(init!.body)).stream_options.include_usage).toBe(true);
+      return new Response(
+        'data: {"choices":[{"delta":{"reasoning_content":"分析","content":"答复"}}]}\n\ndata: {"choices":[],"usage":{"prompt_tokens":48,"completion_tokens":11,"prompt_tokens_details":{"cached_tokens":9}}}\n\n',
+      );
+    },
+  );
+  expect(result.content).toBe('答复');
+  expect(thinking).toEqual(['分析']);
+  expect(result.usage).toEqual({ input: 48, output: 11, cached: 9 });
+});
+
+test.each(['ollama', 'anthropic', 'openai-compatible'] as const)(
+  '%s 图片、缓存与分段思考经相应请求协议往返',
+  async (protocol) => {
+    let body: any;
+    const thought: string[] = [];
+    const response = await streamProviderChat(
+      {
+        protocol,
+        baseUrl: 'http://127.0.0.1:19999',
+        model: 'demo',
+        signal: new AbortController().signal,
+        tools: [],
+        capabilities: { vision: true, thinking: true, cache: true, effort: 'high' },
+        onThinking: (d) => thought.push(d),
+        messages: [
+          { role: 'system', content: '简明回答' },
+          { role: 'user', content: '图片说明', images: [{ mime: 'image/png', data: 'eA==' }] },
+        ],
+      },
+      async (_url, init) => {
+        body = JSON.parse(String(init?.body));
+        if (protocol === 'ollama')
+          return new Response(
+            JSON.stringify({
+              message: { thinking: '分析', content: '完成' },
+              done: true,
+              prompt_eval_count: 12,
+              eval_count: 7,
+            }) + '\n',
+          );
+        if (protocol === 'anthropic')
+          return new Response(
+            [
+              '{"type":"message_start","message":{"usage":{"input_tokens":12,"cache_read_input_tokens":5}}}',
+              '{"type":"content_block_delta","delta":{"type":"thinking_delta","thinking":"分析"}}',
+              '{"type":"content_block_delta","delta":{"type":"text_delta","text":"完成"}}',
+              '{"type":"message_delta","usage":{"output_tokens":7}}',
+            ]
+              .map((s) => 'data: ' + s + '\n\n')
+              .join(''),
+          );
+        return new Response(
+          'data: {"choices":[{"delta":{"reasoning":"分析","content":"完成"}}],"usage":{"prompt_tokens":12,"completion_tokens":7}}\n\ndata: [DONE]\n\n',
+        );
+      },
+    );
+    expect(response.content).toBe('完成');
+    expect(response.usage?.output).toBe(7);
+    expect(thought.join('')).toBe('分析');
+    const user = body.messages.at(-1);
+    if (protocol === 'ollama') expect(user.images).toEqual(['eA==']);
+    if (protocol === 'openai-compatible') {
+      expect(user.content.at(-1).image_url.url).toBe('data:image/png;base64,eA==');
+      expect(body.reasoning_effort).toBe('high');
+      expect(body.prompt_cache_key).toBeTruthy();
+    }
+    if (protocol === 'anthropic') {
+      expect(user.content[0].source).toMatchObject({
+        type: 'base64',
+        media_type: 'image/png',
+        data: 'eA==',
+      });
+      expect(body.system[0].cache_control.type).toBe('ephemeral');
+      expect(response.usage).toMatchObject({ cached: 5, input: 17 });
+    }
+  },
+);

@@ -7,6 +7,7 @@ import { convertTable, type Delimiter, type TableDirection } from '../logic';
 import type { ToolPageProps } from '../../../src/tool-types';
 import type { Launch } from '../actions';
 
+import { useToolLink } from '../../../src/live-tool';
 export default function TableDataPage({ launch }: ToolPageProps) {
   const initial: Partial<Launch> = launch ?? {};
   const [input, setInput] = useState(initial.input ?? ''),
@@ -28,6 +29,20 @@ export default function TableDataPage({ launch }: ToolPageProps) {
       setError(cause instanceof Error ? cause.message : String(cause));
     }
   };
+  useToolLink<Launch>(
+    'table-data',
+    '表格数据转换',
+    { input, direction, delimiter, hasHeader },
+    (next) => {
+      if (next.input !== undefined) setInput(next.input);
+      if (next.direction !== undefined) setDirection(next.direction);
+      if (next.delimiter !== undefined) setDelimiter(next.delimiter);
+      if (next.hasHeader !== undefined) setHasHeader(next.hasHeader);
+      setOutput('');
+      setStats('');
+      setError('');
+    },
+  );
   return (
     <div className="utility-tool">
       <PageHeading

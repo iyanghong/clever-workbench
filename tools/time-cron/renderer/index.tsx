@@ -5,6 +5,7 @@ import { describeCron, formatDateInput, nextCronRuns } from '../logic';
 import type { ToolPageProps } from '../../../src/tool-types';
 import type { Launch } from '../actions';
 
+import { useToolLink } from '../../../src/live-tool';
 export default function TimeCronPage({ launch }: ToolPageProps) {
   const initial: Partial<Launch> = launch ?? {};
   const [dateInput, setDateInput] = useState(
@@ -35,6 +36,14 @@ export default function TimeCronPage({ launch }: ToolPageProps) {
       setError(cause instanceof Error ? cause.message : String(cause));
     }
   };
+  useToolLink<Launch>('time-cron', '时间与 Cron', { input: dateInput, cron }, (next) => {
+    if (next.input !== undefined) setDateInput(next.input);
+    if (next.cron !== undefined) setCron(next.cron);
+    setDateResult(null);
+    setRuns([]);
+    setCronDescription('');
+    setError('');
+  });
   return (
     <div className="utility-tool">
       <PageHeading

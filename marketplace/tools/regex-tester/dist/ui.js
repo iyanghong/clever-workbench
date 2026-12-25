@@ -181,3 +181,24 @@ el('table').onclick = () => {
     delimiter: ',',
   });
 };
+
+const publishContext = () =>
+  sdk.agent
+    ?.publish({
+      pattern: pattern.value.slice(0, 256),
+      flags: readFlags(),
+      text: input.value.slice(0, 480),
+      replacement: replacement.value.slice(0, 120),
+    })
+    .catch(() => {});
+document.addEventListener('input', publishContext);
+document.addEventListener('change', publishContext);
+sdk.agent?.onApply((value) => {
+  if (value.text !== undefined) input.value = value.text;
+  if (value.pattern !== undefined) pattern.value = value.pattern;
+  if (value.flags !== undefined) setFlags(value.flags);
+  if (value.replacement !== undefined) replacement.value = value.replacement;
+  update();
+  publishContext();
+});
+publishContext();

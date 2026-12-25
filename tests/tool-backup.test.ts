@@ -128,7 +128,7 @@ test('真实工作台 v13 独立样本可预检和迁移，初始化官方源并
   );
   expect(info).toMatchObject({ installedTools: 0 });
   await target.backups.restore(info.token);
-  expect(target.store.db.prepare('PRAGMA user_version').get()?.user_version).toBe(17);
+  expect(target.store.db.prepare('PRAGMA user_version').get()?.user_version).toBe(18);
   expect(target.sources.list()).toMatchObject([{ id: 'official', builtin: true }]);
   expect(target.store.snapshot().favorites).toContainEqual({ kind: 'tool', id: 'zip-text' });
   expect(target.repo.installed()).toEqual([]);
@@ -145,11 +145,11 @@ test('已认证但工具缺失、文件损坏、数据库过新、声明不符�
     before = target.store.generation;
   const original = await inspectToolPackage(await toolFixture({ id: 'local-tool' }));
   await target.repo.install(original);
-  for (const failure of ['missing', 'broken', 'v18', 'metadata', 'kv', 'extra', 'count', 'path']) {
+  for (const failure of ['missing', 'broken', 'v19', 'metadata', 'kv', 'extra', 'count', 'path']) {
     const file = path.join(store.root, randomUUID() + '.sqlite');
     await backup(store.db, file);
     const db = new DatabaseSync(file);
-    if (failure === 'v18') db.exec('PRAGMA user_version=18');
+    if (failure === 'v19') db.exec('PRAGMA user_version=19');
     if (failure === 'metadata') db.exec("UPDATE installed_tools SET permissionsJson='[]'");
     if (failure === 'kv')
       db.prepare('INSERT INTO tool_kv VALUES(?,?,?,1)').run(
@@ -191,7 +191,7 @@ test('已认证但工具缺失、文件损坏、数据库过新、声明不符�
       vault.config(),
     );
     await expect(target.backups.inspect(out, password), failure).rejects.toThrow(
-      failure === 'v18' ? /数据库/ : /工具|清单|文件/,
+      failure === 'v19' ? /数据库/ : /工具|清单|文件/,
     );
     expect(target.store.generation).toBe(before);
     expect(target.backups.prepared.size).toBe(0);

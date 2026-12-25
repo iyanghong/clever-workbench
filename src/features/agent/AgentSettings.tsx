@@ -1,3 +1,5 @@
+import { LegacyImportBanner } from './LegacyImportBanner';
+import { CommandSettings } from './Commands';
 import { KnowledgeSettings } from './KnowledgeSettings';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Button, Card, Checkbox, Input, InputNumber, Select, Switch, Tag } from 'antd';
@@ -32,6 +34,7 @@ import { cleanIpcError } from '../../shared/ipc-error';
 import { useVault } from '../vault/VaultProvider';
 import './agent.css';
 
+import { capabilitiesFor, type ModelCapabilities } from '../../agent-v2';
 const capabilityMeta: Array<{ key: AgentCapabilityKey; label: string; desc: string }> = [
   { key: 'documentsRead', label: '知识文档只读', desc: '允许搜索和分段读取已授权的知识文档' },
   {
@@ -46,11 +49,16 @@ const capabilityMeta: Array<{ key: AgentCapabilityKey; label: string; desc: stri
     label: '内置纯前端工具',
     desc: '允许调用数据格式、配置对比、表格、文本、时间工具',
   },
-  { key: 'hostWrite', label: '新建任务与文档', desc: '允许发起新建请求，仍须在对话内逐次人工确认' },
+  {
+    key: 'ledgerWrite',
+    label: '台账受控写入',
+    desc: '允许单条非凭据变更与批量候选送审，每次都需要确认',
+  },
+  { key: 'hostWrite', label: '新建任务与文档', desc: '可指定任务时间与标签，逐次人工确认' },
   {
     key: 'hostEdit',
     label: '修订已有文档与追加进展',
-    desc: '允许发起局部文档修订、关联文档引用与任务进展追加，仍须行级 Diff 逐次确认',
+    desc: '允许调整任务状态、时间、标签和归属，修订笔记、文档元数据与引用，逐次确认',
   },
 ];
 
@@ -74,6 +82,7 @@ export function AgentSettings() {
     (ModelProviderDraft & { modelsText: string; hasExistingKey?: boolean }) | null
   >(null);
   const [deletingProvider, setDeletingProvider] = useState<ModelProvider | null>(null);
+  const [client, setClient] = useState<import('../../agent-v2').McpClient>();
   const [providerDialogError, setProviderDialogError] = useState('');
   const [providerTesting, setProviderTesting] = useState(false);
   const [providerTestResult, setProviderTestResult] = useState('');
@@ -209,6 +218,7 @@ export function AgentSettings() {
       protocol: provider.protocol,
       baseUrl: provider.baseUrl,
       models: provider.models,
+      capabilities: provider.capabilities,
       modelsText: provider.models.join('\n'),
       defaultModel: provider.defaultModel,
       contextWindow: provider.contextWindow,
@@ -230,6 +240,9 @@ export function AgentSettings() {
       ? editingProvider.defaultModel
       : (models[0] ?? '');
     return {
+      capabilities: Object.fromEntries(
+        Object.entries(editingProvider.capabilities ?? {}).filter(([id]) => models.includes(id)),
+      ),
       id: editingProvider.id,
       name: editingProvider.name.trim(),
       protocol: editingProvider.protocol,
@@ -272,7 +285,8 @@ export function AgentSettings() {
     setProviderTestResult('');
     try {
       const draft = parseProviderDraft();
-      const usesStoredKey = !draft.apiKey && !draft.clearApiKey && Boolean(editingProvider?.hasExistingKey);
+      const usesStoredKey =
+        !draft.apiKey && !draft.clearApiKey && Boolean(editingProvider?.hasExistingKey);
       if (!(await ensureVaultIfNeeded(usesStoredKey))) return;
       setProviderTesting(true);
       const res = await window.desktop.agent.testProvider(draft);
@@ -313,7 +327,7 @@ export function AgentSettings() {
       ? (state.providers.find((p) => p.id === embedDraft.providerId)?.baseUrl ?? '')
       : embedDraft.source === 'custom'
         ? (embedDraft.baseUrl ?? '')
-        : (embedDraft.baseUrl || 'http://127.0.0.1:11434');
+        : embedDraft.baseUrl || 'http://127.0.0.1:11434';
   const embedIsRemote = isRemoteEndpointUrl(embedTargetUrl);
   const rerankTargetUrl =
     rerankDraft.source === 'provider'
@@ -340,10 +354,15 @@ export function AgentSettings() {
       )}
       {vault.status.mode === 'password' && !vault.status.unlocked && (
         <Card className="settings-tab-panel">
-          <div className="agent-settings-row" style={{ border: 'none', padding: 0, background: 'none' }}>
+          <div
+            className="agent-settings-row"
+            style={{ border: 'none', padding: 0, background: 'none' }}
+          >
             <div className="agent-settings-row-info">
               <strong>凭据保护已锁定</strong>
-              <small>保存、测试或调用加密存储的模型 API Key 前，请先通过主密码或系统解锁凭据。</small>
+              <small>
+                保存、测试或调用加密存储的模型 API Key 前，请先通过主密码或系统解锁凭据。
+              </small>
             </div>
             <Button
               type="primary"
@@ -356,6 +375,7 @@ export function AgentSettings() {
         </Card>
       )}
 
+      <LegacyImportBanner onChange={load} />
       {/* 1. Model Services */}
       <Card className="settings-tab-panel">
         <div
@@ -366,7 +386,7 @@ export function AgentSettings() {
             <h3>模型服务</h3>
             <small>
               原生支持 OpenAI 兼容、Anthropic Messages 与本机 Ollama。API Key 经 Vault
-              加密保存并随完整加密备份迁移；不影响「分析模型」中的台账导入本机规则。
+              加密保存并随完整加密备份迁移。智能导入共用这些服务，云端导入需逐次确认。
             </small>
           </div>
           <Button
@@ -447,6 +467,129 @@ export function AgentSettings() {
         </div>
       </Card>
 
+      <Card className="settings-tab-panel">
+        <label>
+          轻量辅助模型{' '}
+          <select
+            disabled={!!busy}
+            value={JSON.stringify(state.settings.helper)}
+            onChange={(e) => {
+              const helper = JSON.parse(e.target.value);
+              void runAction('正在保存…', async () => {
+                await window.desktop.agent.updateSettings({ helper });
+              });
+            }}
+          >
+            <option value="null">沿用当前会话模型</option>
+            {state.providers
+              .filter((p) => p.enabled && (!isRemoteEndpointUrl(p.baseUrl) || p.cloudConsentAt))
+              .flatMap((p) =>
+                p.models.map((model) => (
+                  <option key={p.id + model} value={JSON.stringify({ providerId: p.id, model })}>
+                    {p.name} · {model}
+                  </option>
+                )),
+              )}
+          </select>
+        </label>
+        <p className="field-hint">
+          生成会话标题和压缩历史时使用。选择云端服务会发送相应内容，服务不可用时沿用会话模型。
+        </p>
+      </Card>
+      <Card className="settings-tab-panel">
+        <div className="agent-settings-row">
+          <strong>本机 MCP 服务 · {state.mcpRunning ? '运行中' : '已停用'}</strong>
+          <Button
+            disabled={!!busy}
+            onClick={() =>
+              void runAction('正在切换服务…', async () => {
+                if (!state.mcpRunning && !(await ensureVaultIfNeeded(true))) return;
+                await window.desktop.agent.mcpControl(state.mcpRunning ? 'stop' : 'start');
+              })
+            }
+          >
+            {state.mcpRunning ? '立即停用' : '开启本机服务'}
+          </Button>
+        </div>
+        <p className="field-hint">
+          仅限本机，锁定凭据、切换资料或退出后自动停止。外部客户端可读取已授权的资料，请只向可信客户端提供令牌。
+        </p>
+        <label>
+          监听端口{' '}
+          <InputNumber
+            min={1024}
+            max={65535}
+            disabled={!!busy || state.mcpRunning}
+            value={state.settings.mcp.port}
+            onChange={(port) => {
+              if (port && port >= 1024)
+                void runAction('正在保存端口…', async () => {
+                  await window.desktop.agent.updateSettings({
+                    mcp: { ...state.settings.mcp, port },
+                  });
+                });
+            }}
+          />
+        </label>
+        <div className="agent-settings-row">
+          <span>允许 MCP 请求写入 · 每次在工作台确认</span>
+          <Switch
+            aria-label="允许 MCP 请求写入"
+            checked={state.settings.mcp.write}
+            onChange={(write) =>
+              void runAction('正在更新…', async () => {
+                await window.desktop.agent.updateSettings({
+                  mcp: { ...state.settings.mcp, write },
+                });
+              })
+            }
+          />
+        </div>
+        <div className="agent-card-actions">
+          {(['Claude Code', 'Codex', 'Cursor', 'stdio'] as const).map((v) => (
+            <Button size="small" key={v} disabled={!state.mcpRunning} onClick={() => setClient(v)}>
+              复制 {v} 配置
+            </Button>
+          ))}
+          <Button
+            size="small"
+            onClick={() =>
+              void runAction(
+                '正在轮换…',
+                async () => {
+                  if (await ensureVaultIfNeeded(true))
+                    await window.desktop.agent.mcpControl('rotate');
+                },
+                '旧令牌已失效，请重新复制客户端配置。',
+              )
+            }
+          >
+            轮换令牌
+          </Button>
+        </div>
+        {client && (
+          <Dialog title={'复制 ' + client + ' 配置'} onClose={() => setClient(undefined)}>
+            <p>配置含本机访问令牌，请勿分享或提交到代码仓库。剪贴板中的配置将在 30 秒后清除。</p>
+            <Button
+              type="primary"
+              onClick={() => {
+                setClient(undefined);
+                void runAction(
+                  '正在复制…',
+                  () => window.desktop.agent.mcpControl('copy', client),
+                  '已复制配置。',
+                );
+              }}
+            >
+              确认复制
+            </Button>
+          </Dialog>
+        )}
+      </Card>
+      <CommandSettings
+        items={state.settings.commands}
+        refresh={() => void runAction('正在刷新…', async () => {})}
+      />
       {/* 2. Agent Authorization Policy */}
       <Card className="settings-tab-panel">
         <h3>Agent 授权策略</h3>
@@ -510,34 +653,43 @@ export function AgentSettings() {
         ) : (
           <div className="agent-settings-list">
             {installedTools.map((tool) => {
-              const allowed = state.settings.allowedExternalTools.includes(tool.id);
+              const legacy = state.settings.allowedExternalTools.includes(tool.id);
               return (
-                <div key={tool.id} className="agent-settings-row">
-                  <div className="agent-settings-row-info">
-                    <strong>
-                      {tool.name}{' '}
-                      <small>
-                        ({tool.id} v{tool.version})
-                      </small>
-                    </strong>
-                    <small>
-                      声明动作：{tool.actions.length} 个 ·{' '}
-                      {allowed ? '已授权 Agent 调用' : '默认关闭'}
-                    </small>
-                  </div>
-                  <Switch
-                    aria-label={`允许 Agent 调用外部工具 ${tool.name}`}
-                    checked={allowed}
-                    disabled={Boolean(busy)}
-                    onChange={(checked) => {
-                      const next = checked
-                        ? [...new Set([...state.settings.allowedExternalTools, tool.id])]
-                        : state.settings.allowedExternalTools.filter((id) => id !== tool.id);
-                      void runAction('正在更新外部工具授权…', async () => {
-                        await window.desktop.agent.updateSettings({ allowedExternalTools: next });
-                      });
-                    }}
-                  />
+                <div key={tool.id}>
+                  <strong>
+                    {tool.name} · v{tool.version}
+                  </strong>
+                  {tool.actions.map((action) => {
+                    const id = 'tool.' + tool.id + '.' + action.name;
+                    return (
+                      <label className="agent-settings-row" key={id}>
+                        <span>
+                          {action.title} · {action.effect === 'read' ? '只读' : '写入，需确认'}
+                        </span>
+                        <Switch
+                          aria-label={'允许 Agent 调用 ' + tool.name + ' ' + action.title}
+                          disabled={!!busy}
+                          checked={legacy || state.settings.actionGrants[id] === action.effect}
+                          onChange={(checked) => {
+                            const actionGrants = { ...state.settings.actionGrants };
+                            if (legacy)
+                              for (const a of tool.actions)
+                                actionGrants['tool.' + tool.id + '.' + a.name] = a.effect;
+                            if (checked) actionGrants[id] = action.effect;
+                            else delete actionGrants[id];
+                            void runAction('正在更新授权…', async () => {
+                              await window.desktop.agent.updateSettings({
+                                actionGrants,
+                                allowedExternalTools: state.settings.allowedExternalTools.filter(
+                                  (t) => t !== tool.id,
+                                ),
+                              });
+                            });
+                          }}
+                        />
+                      </label>
+                    );
+                  })}
                 </div>
               );
             })}
@@ -716,8 +868,9 @@ export function AgentSettings() {
                         Boolean(state.settings.embedding.hasApiKey)) ||
                         (state.settings.embedding.source === 'provider' &&
                           Boolean(
-                            state.providers.find((p) => p.id === state.settings.embedding.providerId)
-                              ?.hasApiKey,
+                            state.providers.find(
+                              (p) => p.id === state.settings.embedding.providerId,
+                            )?.hasApiKey,
                           )));
                     if (!(await ensureVaultIfNeeded(needsKey))) return;
                     await window.desktop.agent.rebuildIndex();
@@ -1470,6 +1623,57 @@ export function AgentSettings() {
                 }
               />
             </label>
+            {Array.from(
+              new Set(
+                editingProvider.modelsText
+                  .split(/[\n,]/)
+                  .map((m) => m.trim())
+                  .filter(Boolean),
+              ),
+            ).map((model) => {
+              const flags = capabilitiesFor(model, editingProvider.capabilities);
+              const change = (patch?: Partial<ModelCapabilities>) =>
+                setEditingProvider({
+                  ...editingProvider,
+                  capabilities: {
+                    ...editingProvider.capabilities,
+                    [model]: patch ? { ...editingProvider.capabilities?.[model], ...patch } : {},
+                  },
+                });
+              return (
+                <details key={model}>
+                  <summary>{model} · 模型能力</summary>
+                  {(['vision', 'thinking', 'cache'] as const).map((key, i) => (
+                    <label key={key}>
+                      <input
+                        type="checkbox"
+                        checked={flags[key]}
+                        onChange={() => change({ [key]: !flags[key] })}
+                      />
+                      {['视觉', '展示思考流', '提示缓存'][i]}
+                    </label>
+                  ))}
+                  <label>
+                    推理强度{' '}
+                    <select
+                      value={flags.effort}
+                      onChange={(e) =>
+                        change({ effort: e.target.value as ModelCapabilities['effort'] })
+                      }
+                    >
+                      {['auto', 'low', 'medium', 'high'].map((v, i) => (
+                        <option key={v} value={v}>
+                          {['自动', '低', '中', '高'][i]}
+                        </option>
+                      ))}
+                    </select>
+                  </label>{' '}
+                  <Button size="small" onClick={() => change()}>
+                    恢复推断
+                  </Button>
+                </details>
+              );
+            })}
             <label>
               上下文窗口大小（Tokens）
               <InputNumber
@@ -1492,9 +1696,7 @@ export function AgentSettings() {
               <Switch
                 aria-label="启用该模型服务"
                 checked={editingProvider.enabled ?? true}
-                onChange={(checked) =>
-                  setEditingProvider({ ...editingProvider, enabled: checked })
-                }
+                onChange={(checked) => setEditingProvider({ ...editingProvider, enabled: checked })}
               />
             </div>
             {isRemoteEndpointUrl(editingProvider.baseUrl) && (
@@ -1524,10 +1726,17 @@ export function AgentSettings() {
             <Button disabled={providerTesting || Boolean(busy)} onClick={() => void testProvider()}>
               {providerTesting ? '测试中…' : '测试连接'}
             </Button>
-            <Button disabled={Boolean(busy) || providerTesting} onClick={() => setEditingProvider(null)}>
+            <Button
+              disabled={Boolean(busy) || providerTesting}
+              onClick={() => setEditingProvider(null)}
+            >
               取消
             </Button>
-            <Button type="primary" disabled={Boolean(busy) || providerTesting} onClick={() => void saveProvider()}>
+            <Button
+              type="primary"
+              disabled={Boolean(busy) || providerTesting}
+              onClick={() => void saveProvider()}
+            >
               保存服务
             </Button>
           </div>

@@ -57,6 +57,7 @@ let theme: ToolTheme = {
 };
 const changes = new Set<(v: ToolTheme) => void>();
 const launched = new Set<(v: ActionInput) => void>();
+const applied = new Set<(input: ActionInput) => void>();
 let initial = launch;
 port.onmessage = ({ data }) => {
   if (data.type === 'start' && actionsEntry) {
@@ -74,6 +75,9 @@ port.onmessage = ({ data }) => {
     for (const [key, value] of Object.entries(theme.variables))
       root.style.setProperty('--cwb-' + key, value);
     changes.forEach((fn) => fn(theme));
+  } else if (data.type === 'apply' && tool.sdkVersion === 2 && !actionsEntry) {
+    initial = data.value;
+    applied.forEach((fn) => fn(initial));
   } else if (data.type === 'launch') {
     initial = data.value;
     launched.forEach((fn) => fn(initial));
@@ -94,6 +98,20 @@ function call<T>(method: string, ...args: unknown[]) {
   });
 }
 const sdk: ToolSDK = {
+  ...(tool.sdkVersion === 2 && !actionsEntry
+    ? {
+        agent: {
+          publish: (data: ActionInput) => call<void>('agent.publish', data),
+          draft: (prompt: string) => call<void>('agent.draft', prompt),
+          onApply: (fn: (input: ActionInput) => void) => {
+            applied.add(fn);
+            return () => {
+              applied.delete(fn);
+            };
+          },
+        },
+      }
+    : {}),
   tool,
   theme: {
     get: () => theme,

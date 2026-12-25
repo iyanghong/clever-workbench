@@ -150,7 +150,7 @@ test('离线定位与只读预览保留 PDF 文本、Word 表格、演示讲稿�
     await selectChoice(page.getByLabel('章节目录'), { label: '恢复检查' });
     await expect(recovery).toBeInViewport();
     expect(await office.locator('body').evaluate(() => typeof window.desktop)).toBe('undefined');
-    await expect(page.getByRole('button', { name: '提取台账' })).toBeVisible();
+    await expect(page.getByRole('button', { name: '提取台账', exact: true })).toBeVisible();
     await search.fill('speaker-note-bravo');
     await result('演示').click();
     await expect(page.getByLabel('幻灯片讲稿')).toContainText('speaker-note-bravo');
@@ -487,8 +487,14 @@ test('本机应用打开已登记文件后刷新，提取台账沿用逐文件�
           ],
         }
       : { name: '样例门户', address: 'https://demo.example.invalid' };
-    res.setHeader('Content-Type', 'application/json');
-    res.end(JSON.stringify({ choices: [{ message: { content: JSON.stringify(result) } }] }));
+    res.setHeader('Content-Type', 'text/event-stream');
+    res.end(
+      'data: ' +
+        JSON.stringify({
+          choices: [{ delta: { content: JSON.stringify(result) }, finish_reason: 'stop' }],
+        }) +
+        '\n\ndata: [DONE]\n\n',
+    );
   });
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
   const endpoint = 'http://127.0.0.1:' + (server.address() as { port: number }).port + '/v1';
@@ -499,10 +505,17 @@ test('本机应用打开已登记文件后刷新，提取台账沿用逐文件�
       '类型,名称,地址\n访问入口,旧门户,https://previous.example.invalid\n',
     );
     await page.evaluate(async (endpoint) => {
-      const service = { endpoint, name: '回环服务', model: 'fixture-chat' };
       await window.desktop.mutate({ type: 'system.save', name: '部署系统' });
-      await window.desktop.localLedgerImport.testService(service, 'extract');
-      await window.desktop.localLedgerImport.saveService(service);
+      await window.desktop.agent.saveProvider({
+        baseUrl: endpoint,
+        protocol: 'openai-compatible',
+        name: '回环服务',
+        models: ['fixture-chat'],
+        defaultModel: 'fixture-chat',
+      });
+      await window.desktop.agent.updateSettings({
+        authorizedSpaces: { [(await window.desktop.snapshot()).knowledgeSpaces![0].id]: 'all' },
+      });
     }, endpoint);
     await app.evaluate(({ shell }, expected) => {
       shell.openPath = async (filename) => {
@@ -525,13 +538,15 @@ test('本机应用打开已登记文件后刷新，提取台账沿用逐文件�
     await button('提取台账').click();
     await selectChoice(page.getByLabel('导入到系统', { exact: true }), { label: '部署系统' });
     await button('继续导入').click();
-    const flow = page.getByLabel('文件导入 · 校对后保存');
+    const flow = page.getByLabel('智能导入 · 校对后保存');
     await expect(flow).toContainText('上线清单.csv');
-    await expect(flow).toContainText('已在本机解析');
+    await expect(flow).toContainText('预检完成');
     expect(submitted).toEqual([]);
-    await page.getByLabel('允许本文件交给指定第三方提取').check();
-    await selectChoice(page.getByLabel('本次提取服务', { exact: true }), { label: '回环服务' });
-    await button('使用回环服务提取此文件').click();
+    await button('开始提取').click();
+    await page
+      .getByRole('complementary', { name: '工作台 Agent 导入纠偏' })
+      .getByRole('button', { name: '返回校对' })
+      .click();
     await expect
       .poll(() =>
         page.evaluate(async () => {
@@ -545,9 +560,9 @@ test('本机应用打开已登记文件后刷新，提取台账沿用逐文件�
     expect(submitted.join()).not.toContain(folder);
     expect((await page.evaluate(() => window.desktop.snapshot())).accessEntries).toHaveLength(0);
     await page.screenshot({ animations: 'disabled', path: info.outputPath('ledger-review.png') });
-    const flush = () =>
+    const flush = (reason?: 'automatic-backup') =>
       app.evaluate(
-        ({ BrowserWindow, ipcMain }) =>
+        ({ BrowserWindow, ipcMain }, reason) =>
           new Promise<string | null>((resolve) => {
             const token = 'knowledge-import-flush';
             const onFlushed = (_event: unknown, id: string, error: string | null) => {
@@ -556,11 +571,15 @@ test('本机应用打开已登记文件后刷新，提取台账沿用逐文件�
               resolve(error);
             };
             ipcMain.on('flushed', onFlushed);
-            BrowserWindow.getAllWindows()[0].webContents.send('flush', token);
+            BrowserWindow.getAllWindows()[0].webContents.send('flush', token, reason);
           }),
+        reason,
       );
-    expect(await flush()).toContain('文件导入尚未提交');
     const leave = page.getByRole('dialog', { name: '放弃本次导入？' });
+    expect(await flush('automatic-backup')).toBeNull();
+    await expect(leave).toBeHidden();
+    await expect(button('编辑候选 新门户')).toBeVisible();
+    expect(await flush()).toContain('文件导入尚未提交');
     await expect(leave).toBeVisible();
     await page.keyboard.press('Escape');
     await expect(leave).toBeHidden();

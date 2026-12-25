@@ -42,6 +42,8 @@ function sseOpenAI(chunks: Array<{ content?: string; tool_calls?: unknown[]; fin
 }
 
 async function createHarness(options?: {
+  mcpDevice?: import('../electron/agent/mcp').Device;
+  manual?: boolean;
   scriptedBodies?: Array<string | ((body: any) => string)>;
   orchestratorOptions?: ConstructorParameters<typeof AgentService>[0]['orchestratorOptions'];
   externalExec?: (action: any, input: any, ctx: any) => Promise<unknown>;
@@ -53,12 +55,14 @@ async function createHarness(options?: {
   const vault = new Vault(store);
   await vault.initialize('test-master-pass');
   const registry = new ActionRegistry();
+  const imports = new LocalLedgerImports(store, vault, '');
+  cleanup.push(() => imports.dispose());
   const repo = new ToolRepository(store);
   const globalUiMessages: ActionMessage[] = [];
   const ui = new ActionUI((msg) => {
     globalUiMessages.push(msg);
     if (msg.kind === 'navigate') ui.respond(msg.token, true);
-    if (msg.kind === 'confirm') ui.respond(msg.token, false);
+    if (msg.kind === 'confirm' && !options?.manual) ui.respond(msg.token, false);
   });
   const hostActions = new HostActions(store, registry, ui, async (md) => loadMarkdown(md).content);
   const broker = new ActionBroker({
@@ -94,6 +98,8 @@ async function createHarness(options?: {
     });
 
   const agent = new AgentService({
+    mcpDevice: options?.mcpDevice,
+    imports: () => imports,
     store,
     vault,
     registry,
@@ -138,14 +144,13 @@ async function createHarness(options?: {
     events,
     seenRequests,
     globalUiMessages,
+    imports,
   };
 }
 
 test('多轮流式对话、代次本机持久化、会话搜索/重命名/清理与云端外发告知拦截', async () => {
   const { agent, dir, seenRequests } = await createHarness({
-    scriptedBodies: [
-      sseOpenAI([{ content: '第一句，' }, { content: '第二句。', finish: 'stop' }]),
-    ],
+    scriptedBodies: [sseOpenAI([{ content: '第一句，' }, { content: '第二句。', finish: 'stop' }])],
   });
 
   // Remote cloud provider without consent is blocked until confirmed
@@ -158,9 +163,9 @@ test('多轮流式对话、代次本机持久化、会话搜索/重命名/清理
     apiKey: 'sk-cloud',
   });
   const cloudSession = await agent.createSession({ providerId: cloud.id, model: 'gpt-cloud' });
-  await expect(
-    agent.sendMessage({ sessionId: cloudSession.id, content: '你好' }),
-  ).rejects.toThrow(/外发告知/);
+  await expect(agent.sendMessage({ sessionId: cloudSession.id, content: '你好' })).rejects.toThrow(
+    /外发告知/,
+  );
   await agent.confirmProviderConsent(cloud.id);
 
   // Local loopback session streams and persists
@@ -254,6 +259,21 @@ test('动作总线全链校权防提权：新装外部工具默认关闭，已�
     broker.invoke(agentCaller, 'tool.relay-a.forward', { target: 'tool.secret-b.run' }),
   ).rejects.toThrow(/权限/);
 
+  await agent.updateSettings({
+    allowedExternalTools: [],
+    actionGrants: { 'tool.relay-a.forward': 'read', 'tool.secret-b.run': 'write' },
+  });
+  expect(broker.list(agentCaller).some((a) => a.providerId === 'secret-b')).toBe(false);
+  await expect(
+    broker.invoke(agentCaller, 'tool.relay-a.forward', { target: 'tool.secret-b.run' }),
+  ).rejects.toThrow(/权限/);
+  await agent.updateSettings({
+    actionGrants: { 'tool.relay-a.forward': 'read', 'tool.secret-b.run': 'read' },
+  });
+  expect(
+    await broker.invoke(agentCaller, 'tool.relay-a.forward', { target: 'tool.secret-b.run' }),
+  ).toEqual({ from: 'tool.secret-b.run' });
+  await agent.updateSettings({ actionGrants: {} });
   // Once secret-b is explicitly granted too, forwarding succeeds
   await agent.updateSettings({ allowedExternalTools: ['relay-a', 'secret-b'] });
   await expect(
@@ -583,9 +603,7 @@ test('多跳防提权、审批暂停计时器防超时、Level-1 独立折叠、
   await repo.install(await makeTool('hop-a', ['tools:invoke'], 'go'));
   await repo.install(await makeTool('hop-b', [], 'go'));
   await repo.install(await makeTool('hop-c', [], 'go'));
-  await repo.install(
-    await makeTool('chain-writer', ['host:documents:write'], 'run', 'write'),
-  );
+  await repo.install(await makeTool('chain-writer', ['host:documents:write'], 'run', 'write'));
   registry.replaceTools(repo.installed());
   await agent.updateSettings({
     allowedExternalTools: ['hop-a', 'hop-b', 'hop-c', 'chain-writer'],
@@ -1335,7 +1353,7 @@ test('受控文档修订（精确/按节/追加 + 行级 Diff + 图片防损 + �
     for (let i = 0; i < 80; i++) {
       const reqs = events.filter((e) => e.kind === 'approval-requested');
       if (reqs.length > seenCount) {
-        const last = reqs[reqs.length - 1];
+        const last = reqs[seenCount];
         if (last.kind === 'approval-requested') return last.card;
       }
       await new Promise((r) => setTimeout(r, 10));
@@ -1817,4 +1835,623 @@ test('文件资料拒写，原生笔记保护相对图片、磁盘版本和单�
   kb.configure(space.id, space.name, 'read-write', true);
   await agent.updateSettings({ authorizedSpaces: {} });
   expect((await run()).card).toBeUndefined();
+});
+
+test('临时附件隔离、敏感拦截、非视觉阻断和指令校验', async () => {
+  const { agent, seenRequests, store } = await createHarness();
+  const session = await agent.createSession();
+  const att = await agent.attach(
+    session.id,
+    'example.log',
+    new TextEncoder().encode('password=example-only'),
+  );
+  expect(att.sensitive).toBe(true);
+  const remote = await agent.saveProvider({
+    name: '云端',
+    baseUrl: 'https://example.invalid',
+    models: ['plain'],
+    defaultModel: 'plain',
+    protocol: 'openai-compatible',
+    confirmCloudConsent: true,
+  });
+  await agent.updateSessionModel(session.id, remote.id, 'plain');
+  await expect(
+    agent.sendMessage({ sessionId: session.id, content: '日志', attachmentIds: [att.id] }),
+  ).rejects.toThrow(/敏感/);
+  expect(seenRequests).toHaveLength(0);
+  await agent.sendMessage({
+    sessionId: session.id,
+    content: '确认本次发送',
+    attachmentIds: [att.id],
+    allowSensitive: true,
+  });
+  expect(JSON.stringify(seenRequests)).toContain('password=example-only');
+  await expect(
+    agent.sendMessage({ sessionId: session.id, content: '必须重新确认', attachmentIds: [att.id] }),
+  ).rejects.toThrow(/敏感/);
+  await expect(agent.attach(session.id, 'bad.png', new Uint8Array([12]))).rejects.toThrow();
+  const pic = await agent.attach(
+    session.id,
+    'screen.png',
+    Buffer.from(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+qX3sAAAAASUVORK5CYII=',
+      'base64',
+    ),
+  );
+  await expect(
+    agent.sendMessage({ sessionId: session.id, content: '截图', attachmentIds: [pic.id] }),
+  ).rejects.toThrow(/视觉/);
+  const cmd = { trigger: '/ops', name: '排障', template: '分析日志' };
+  await expect(
+    agent.updateSettings({ commands: [{ ...cmd, trigger: '/audit' }] }),
+  ).rejects.toThrow();
+  expect((await agent.updateSettings({ commands: [cmd] })).commands).toEqual([cmd]);
+  await agent.deleteSession(session.id);
+  expect(fs.existsSync(path.join(store.directory, 'agent-attachments', session.id))).toBe(false);
+});
+
+import { LocalLedgerImports } from '../electron/ledger-import';
+import { spawn } from 'node:child_process';
+import { createServer } from 'node:net';
+import { once } from 'node:events';
+import { vi } from 'vitest';
+
+test('本机 MCP 真实 HTTP 和 stdio，口令轮换、来源校验、排队与停用中断', async () => {
+  const socket = createServer().listen(0, '127.0.0.1');
+  await once(socket, 'listening');
+  const port = (socket.address() as { port: number }).port;
+  socket.close();
+  await once(socket, 'close');
+  let config = '';
+  const { agent, store, ui, globalUiMessages } = await createHarness({
+    manual: true,
+    mcpDevice: {
+      encrypt: (s) => Buffer.from(s).reverse(),
+      decrypt: (bytes) => bytes.reverse().toString(),
+      bridge: path.resolve('scripts/cwb-mcp-stdio.mjs'),
+      copy: async (read) => {
+        config = read();
+      },
+    },
+  });
+  expect((await agent.state()).mcpRunning).toBe(false);
+  await agent.updateSettings({ mcp: { port, write: false } });
+  await agent.mcpControl('start');
+  await agent.mcpControl('copy', 'stdio');
+  const conf = JSON.parse(config).mcpServers['clever-workbench'];
+  const body = (method: string, params = {}) =>
+    JSON.stringify({ jsonrpc: '2.0', id: 1, method, params });
+  const call = (method: string, params = {}, token = conf.env.CWB_MCP_TOKEN, origin = '') =>
+    fetch('http://127.0.0.1:' + port + '/mcp', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        authorization: 'Bearer ' + token,
+        ...(origin ? { origin } : {}),
+      },
+      body: body(method, params),
+    });
+  expect((await call('initialize', {}, 'bad')).status).toBe(401);
+  expect((await call('initialize', {}, undefined, 'https://example.invalid')).status).toBe(403);
+  expect((await (await call('initialize')).json()).result.capabilities.tools).toBeTruthy();
+  const tools = (await (await call('tools/list')).json()).result.tools;
+  expect(tools.some((t: any) => !t.annotations.readOnlyHint || t.name === 'agent__ask_user')).toBe(
+    false,
+  );
+  expect(tools.some((t: any) => t.name === 'host.tasks.list')).toBe(true);
+  const child = spawn(process.execPath, conf.args, { env: { ...process.env, ...conf.env } });
+  let output = '';
+  child.stdout.on('data', (s) => (output += s));
+  child.stdin.end(body('tools/call', { name: 'host.tasks.list', arguments: {} }) + '\n');
+  await once(child, 'close');
+  expect(JSON.parse(output).result.content[0].text).toBe('[]');
+  const write = () =>
+    call('tools/call', { name: 'host.tasks.create', arguments: { title: '审批测试' } })
+      .then((r) => r.json())
+      .catch(() => null);
+  expect((await write()).error).toBeDefined();
+  await agent.updateSettings({ mcp: { port, write: true } });
+  const first = write(),
+    second = write();
+  const prompts = () => globalUiMessages.filter((m) => m.kind === 'confirm');
+  await vi.waitFor(() => expect(prompts()).toHaveLength(1));
+  expect(prompts()[0]).toMatchObject({ mcp: true });
+  ui.respond(prompts()[0].token, false);
+  await vi.waitFor(() => expect(prompts()).toHaveLength(2));
+  ui.respond(prompts()[1].token, true);
+  const responses = await Promise.all([first, second]);
+  expect(responses.filter((r) => r.result.isError)).toHaveLength(1);
+  expect(store.snapshot().tasks).toHaveLength(1);
+  const late = write();
+  await vi.waitFor(() => expect(prompts()).toHaveLength(3));
+  await agent.mcpControl('rotate');
+  await late;
+  expect((await call('tools/list')).status).toBe(401);
+  expect(store.snapshot().tasks).toHaveLength(1);
+  await agent.mcpControl('stop');
+  expect((await agent.state()).mcpRunning).toBe(false);
+});
+
+function toolStep(name: string, args: unknown, id = 'call') {
+  return sseOpenAI([
+    {
+      tool_calls: [{ index: 0, id, function: { name, arguments: JSON.stringify(args) } }],
+      finish: 'tool_calls',
+    },
+  ]);
+}
+const questions = [
+  {
+    title: '交付方式',
+    type: 'single_select',
+    options: [{ label: '文档', recommended: true }, { label: '表格' }],
+  },
+  { title: '范围', type: 'multi_select', options: [{ label: '测试' }, { label: '生产' }] },
+  { title: '日期', type: 'text', input: 'date', suggestions: ['本周五'] },
+  { title: '补充', type: 'textarea', required: false },
+];
+test('仅对话可用的澄清在发现模式下可回答、跳过或停止，不遗留待答状态', async () => {
+  const ask = toolStep('agent__ask_user', { questions });
+  const { agent, broker, events, seenRequests } = await createHarness({
+    scriptedBodies: [ask, sseOpenAI([{ content: '收到回答' }]), ask, ask],
+    orchestratorOptions: { directToolThreshold: 1 },
+  });
+  await agent.updateSettings({
+    capabilities: { hostWrite: false, hostEdit: false, ledgerWrite: false },
+  });
+  expect(broker.list(broker.agentCaller()).some((a) => a.id === 'agent__ask_user')).toBe(false);
+  const { id } = await agent.createSession();
+  for (const mode of ['submit', 'skip', 'stop']) {
+    const before = events.length;
+    const p = agent.sendMessage({ sessionId: id, content: '请澄清' });
+    const pending = () =>
+      events.slice(before).find((e) => e.kind === 'clarification' && e.card.status === 'pending');
+    await vi.waitFor(() => expect(pending()).toBeDefined());
+    const key = (pending() as Extract<AgentEvent, { kind: 'clarification' }>).card.id;
+    if (mode === 'submit') {
+      await expect(agent.answerQuestions(key, [[], [], [], []])).rejects.toThrow(/第 1/);
+      await agent.answerQuestions(key, [['自定义'], ['测试', '生产'], ['本周五'], []]);
+    } else if (mode === 'skip') await agent.answerQuestions(key, null);
+    else await agent.stopTurn(id);
+    const last = (await p).messages.at(-1)!;
+    expect(last.timeline).toContainEqual({
+      kind: 'ask',
+      card: expect.objectContaining({
+        status: mode === 'submit' ? 'answered' : mode === 'skip' ? 'skipped' : 'cancelled',
+      }),
+    });
+    if (mode === 'submit') expect(last.content).toBe('收到回答');
+  }
+  expect(seenRequests[0].tools.some((t: any) => t.function.name === 'agent__ask_user')).toBe(true);
+  expect(seenRequests[1].messages.at(-1).content).toContain('本周五');
+});
+
+test('关闭工作台时未完成的提问可以退出，旧请求不会再访问已关闭的资料库', async () => {
+  const { agent, events } = await createHarness({
+    scriptedBodies: [toolStep('agent__ask_user', { questions })],
+  });
+  const { id } = await agent.createSession();
+  const turn = agent.sendMessage({ sessionId: id, content: '请提问' });
+  await vi.waitFor(() =>
+    expect(events.some((e) => e.kind === 'clarification' && e.card.status === 'pending')).toBe(
+      true,
+    ),
+  );
+  agent.dispose();
+  const last = (await turn).messages.at(-1);
+  expect(last?.status).toBe('stopped');
+  expect(last?.timeline).toContainEqual({
+    kind: 'ask',
+    card: expect.objectContaining({ status: 'cancelled' }),
+  });
+});
+
+async function waiting(events: AgentEvent[], n = 1) {
+  const cards = () => events.flatMap((e) => (e.kind === 'approval-requested' ? [e.card] : []));
+  await vi.waitFor(() => expect(cards()).toHaveLength(n), { timeout: 4000 });
+  return cards();
+}
+test('写入批次按用户确认值提交、拒绝其余项、单步撤销与台账开关', async () => {
+  let systemId = '';
+  const { agent, broker, events, store, seenRequests } = await createHarness({
+    scriptedBodies: [
+      () =>
+        sseOpenAI([
+          {
+            tool_calls: [
+              {
+                index: 0,
+                id: 'ledger',
+                function: {
+                  name: 'host__ledger__upsert',
+                  arguments: JSON.stringify({
+                    kind: 'service',
+                    systemId,
+                    fields: { name: '初稿' },
+                  }),
+                },
+              },
+              {
+                index: 1,
+                id: 'task',
+                function: {
+                  name: 'host__tasks__create',
+                  arguments: JSON.stringify({ title: '不提交' }),
+                },
+              },
+            ],
+            finish: 'tool_calls',
+          },
+        ]),
+      sseOpenAI([{ content: '收到。' }]),
+      () =>
+        toolStep('host__ledger__upsert', {
+          kind: 'account',
+          systemId,
+          fields: { password: 'mock-private-value' },
+        }),
+    ],
+  });
+  systemId = store.mutate({ type: 'system.save', name: '示例' }).createdId!;
+  const { id } = await agent.createSession();
+  const turn = agent.sendMessage({ sessionId: id, content: '添加记录' });
+  const cards = await waiting(events, 2);
+  const first = cards.find((c) => c.actionId === 'host.ledger.upsert')!;
+  expect(first.batch).toBeTruthy();
+  expect(first.batch).toBe(cards[1].batch);
+  await agent.respondApproval(first.token, true, undefined, {
+    ...first.editable,
+    fields: { name: '已核对服务' },
+  });
+  await agent.respondApproval(cards.find((c) => c !== first)!.token, false);
+  const result = await turn;
+  expect(result.messages[1].approvals?.[0].error).toBeFalsy();
+  expect(store.snapshot().tasks).toHaveLength(0);
+  expect(store.snapshot().services[0]?.name).toBe('已核对服务');
+  expect(JSON.stringify(seenRequests[1].messages)).toContain('已核对服务');
+  expect(JSON.stringify(result.messages[1].toolCalls)).not.toContain('初稿');
+  await agent.undoLedger(id, first.token);
+  expect(store.snapshot().services).toHaveLength(0);
+  const blocked = await agent.sendMessage({ sessionId: id, content: '添加账号' });
+  expect(JSON.stringify(blocked.messages)).not.toContain('mock-private-value');
+  expect(JSON.stringify(seenRequests.at(-1))).not.toContain('mock-private-value');
+  await agent.updateSettings({ capabilities: { ledgerWrite: false } });
+  expect(broker.list(broker.agentCaller()).some((a) => a.id === 'host.ledger.upsert')).toBe(false);
+  await expect(
+    broker.invoke(broker.agentCaller(), 'host.ledger.draft', {
+      systemId,
+      candidates: [{ kind: 'service', name: '禁止' }],
+    }),
+  ).rejects.toThrow();
+});
+test('台账草稿保留候选与可选来源，仅经人工校对与勾选后保存和关联', async () => {
+  let systemId = '',
+    documentId = '';
+  const { agent, events, store, imports, seenRequests } = await createHarness({
+    scriptedBodies: [
+      () =>
+        toolStep('host__ledger__draft', {
+          systemId,
+          documentId,
+          candidates: [{ kind: 'service', name: '示例服务' }],
+        }),
+    ],
+  });
+  systemId = store.mutate({ type: 'system.save', name: '示例' }).createdId!;
+  documentId = store.mutate({
+    type: 'document.create',
+    context: {},
+    initial: {
+      title: '来源笔记',
+      markdown: '资料',
+      content: { type: 'doc', content: [{ type: 'paragraph' }] },
+    },
+  }).createdId!;
+  const { id } = await agent.createSession();
+  const turn = agent.sendMessage({ sessionId: id, content: '整理草稿' });
+  await agent.respondApproval((await waiting(events))[0].token, true);
+  const out = await turn;
+  expect(out.messages[1].approvals?.[0].error).toBeFalsy();
+  expect(store.snapshot().services).toHaveLength(0);
+  const job = imports.snapshot().job!;
+  expect(job?.phase).toBe('review');
+  const card = out.messages[1].uiCards?.find((c) => c.actionId === 'host.ledger.draft');
+  expect(card).toBeDefined();
+  expect(JSON.stringify(await agent.getSession(id))).not.toContain('示例服务');
+  expect(seenRequests.length).toBeGreaterThan(1);
+  expect(JSON.stringify(seenRequests[1].messages)).not.toContain('示例服务');
+  expect(await agent.activateUiCard(id, card!.id)).toEqual({
+    opened: false,
+    reviewSystemId: systemId,
+  });
+  expect(job.origins).toContainEqual(expect.objectContaining({ documentId, label: '来源笔记' }));
+  const input = {
+    id: job.id,
+    candidates: job.candidates,
+    passwordEdits: {},
+    linkDocumentIds: [documentId],
+  };
+  expect(() => imports.commit(input)).toThrow();
+  imports.commit({
+    ...input,
+    candidates: job.candidates.map((c) => ({ ...c, reviewed: true, environmentIds: [] })),
+  });
+  const service = store.snapshot().services[0];
+  expect(service.name).toBe('示例服务');
+  const { documentIds } = await import('../electron/ledger-details');
+  expect(documentIds(store.db, 'service', service.id)).toEqual([documentId]);
+  await expect(agent.activateUiCard(id, card!.id)).rejects.toThrow(/失效/);
+});
+test('任务在线微调、计划筛选与重试确认保留写入', async () => {
+  const { agent, events, broker, store } = await createHarness({
+    scriptedBodies: [
+      toolStep('host__tasks__create', {
+        title: '测试',
+        dueAt: '2022-01-01',
+        urgentAt: '2021-12-30',
+      }),
+    ],
+  });
+  const { id } = await agent.createSession();
+  const turn = agent.sendMessage({ sessionId: id, content: '记一条任务' });
+  const [card] = await waiting(events);
+  await agent.respondApproval(card.token, true, undefined, {
+    ...card.editable,
+    title: '调整后的任务',
+  });
+  const result = await turn;
+  expect(
+    await broker.invoke(broker.agentCaller(), 'host.tasks.list', { timing: 'overdue' }),
+  ).toMatchObject([{ title: '调整后的任务', dueAt: { value: '2022-01-01' } }]);
+  const msg = result.messages[0];
+  await expect(agent.retryMessage(id, msg.id, '重试', false)).rejects.toThrow(/保留/);
+  await agent.retryMessage(id, msg.id, '重试', true);
+  expect(store.snapshot().tasks[0].title).toBe('调整后的任务');
+});
+test('Git 只读预览限当前 ZIP 源和授权目录，拒绝符号链接逃逸', async () => {
+  const { agent, dir, store, broker } = await createHarness();
+  const { execFileSync } = await import('node:child_process');
+  const { selectZipDirectory } = await import('../electron/agent/git');
+  const source = path.join(dir, 'sample');
+  fs.mkdirSync(source);
+  const git = (...args: string[]) => execFileSync('git', ['-C', source, ...args]);
+  git('init', '-q', '-b', 'main');
+  fs.writeFileSync(path.join(source, 'note.md'), 'git');
+  git('add', 'note.md');
+  git('config', 'user.name', 'Fixture');
+  git('config', 'user.email', 'fixture@example.invalid');
+  git('commit', '-q', '-m', '测试变更');
+  const run = (name: string, input: Record<string, unknown> = {}) =>
+    broker.invoke(broker.agentCaller(), 'tool.zip-text.git-' + name, input);
+  await expect(run('branches', { source })).rejects.toThrow(/目录/);
+  const spaceId = store.knowledge.spaces.get().id;
+  const root = store.knowledge.spaces.root(spaceId);
+  fs.symlinkSync(source, path.join(root, 'escape'), 'junction');
+  await expect(run('branches', { source: 'escape', spaceId })).rejects.toThrow(/目录/);
+  selectZipDirectory(source);
+  try {
+    const { branch } = (await run('branches')) as { branch: string };
+    const commits = (await run('commits', { branch, keyword: '测试' })) as { sha: string }[];
+    expect(commits).toHaveLength(1);
+    expect(await run('preview', { commits: [commits[0].sha] })).toMatchObject({
+      available: ['note.md'],
+    });
+    await agent.updateSettings({ capabilities: { builtinTools: false } });
+    await expect(run('branches')).rejects.toThrow();
+  } finally {
+    selectZipDirectory();
+  }
+});
+
+test('知识目录和行号仅对授权资料开放，文本句柄跨工具传递，撤权即失效', async () => {
+  let id = '',
+    ref = '',
+    fileRef = '';
+  const extract = (body: any) =>
+    String(body.messages.at(-1).content).match(/"\$ref":"([^"]+)"/)?.[1] ?? '';
+  const { store, agent, broker, events, seenRequests } = await createHarness({
+    scriptedBodies: [
+      () => toolStep('host__documents__get', { id }, 'read'),
+      (body) =>
+        toolStep(
+          'tool__config-diff__compare',
+          { left: { $ref: (ref = extract(body)) }, right: 'other' },
+          'cmp',
+        ),
+      sseOpenAI([{ content: '比对完毕' }]),
+      () => toolStep('tool__config-diff__compare', { left: { $ref: ref }, right: 'other' }, 'cmp2'),
+      sseOpenAI([{ content: '无法比对' }]),
+      (body) =>
+        toolStep(
+          'tool__table-data__convert',
+          { input: { $ref: (fileRef = extract(body)) } },
+          'convert',
+        ),
+      sseOpenAI([{ content: '转换完毕' }]),
+      () => toolStep('host__documents__metadata', { id, tags: ['旧标签'] }),
+    ],
+  });
+  const kb = store.knowledge,
+    space = kb.spaces.get(),
+    root = kb.spaces.root(space.id);
+  const markdown = '# 手册\n流程一\n流程二\n' + '说明文字'.repeat(1900);
+  const file = path.join(root, '手册.md');
+  fs.writeFileSync(file, markdown);
+  await kb.refresh();
+  await kb.parsePending();
+  id = store.snapshot().documents.find((d) => d.relativePath === '手册.md')!.id;
+  const caller = broker.agentCaller();
+  const spaces = await broker.invoke(caller, 'host.documents.spaces', {});
+  expect(JSON.stringify(spaces)).not.toContain(root);
+  expect(spaces).toMatchObject([{ id: space.id, count: 1 }]);
+  expect(
+    await broker.invoke(caller, 'host.documents.grep', { id, query: '流程[二]', regex: true }),
+  ).toMatchObject({ hits: [{ line: 3, column: 1 }] });
+  const sessionId = (await agent.createSession()).id;
+  const one = await agent.sendMessage({ sessionId, content: '比较' });
+  expect(ref).toBeTruthy();
+  expect(one.messages[1].toolCalls?.at(-1)).toMatchObject({
+    status: 'completed',
+    output: { added: 1 },
+  });
+  expect(seenRequests.length).toBeGreaterThan(1);
+  await agent.setExcluded('document', id, true);
+  await expect(
+    broker.invoke(caller, 'host.documents.grep', { id, query: '流程' }),
+  ).rejects.toThrow();
+  const two = await agent.sendMessage({ sessionId, content: '复用' });
+  expect(two.messages.at(-1)?.toolCalls?.[0].status).toBe('failed');
+  const fileToken = await agent.attach(sessionId, 'log.csv', Buffer.from('key,value\nrow,42\n'));
+  const three = await agent.sendMessage({
+    sessionId,
+    content: '转换',
+    attachmentIds: [fileToken.id],
+  });
+  expect(fileRef).toBeTruthy();
+  expect(three.messages.at(-1)?.toolCalls?.[0]).toMatchObject({
+    status: 'completed',
+    output: { rows: 1 },
+  });
+  await agent.setExcluded('document', id, false);
+  const turn = agent.sendMessage({ sessionId, content: '打标签' });
+  const [card] = await waiting(events);
+  await agent.respondApproval(card.token, true, undefined, { id, tags: ['新标签'] });
+  await turn;
+  expect(store.document(id).tags).toContain('新标签');
+  expect(fs.readFileSync(file, 'utf8')).toBe(markdown);
+});
+
+test('轻量辅助模型单独生成标题，删除后回到对话模型', async () => {
+  const { agent, provider, seenRequests } = await createHarness({
+    scriptedBodies: [
+      sseOpenAI([{ content: '回答' }]),
+      sseOpenAI([{ content: '独立标题' }]),
+      sseOpenAI([{ content: '完成' }]),
+      sseOpenAI([{ content: '回退标题' }]),
+    ],
+  });
+  const helper = await agent.saveProvider({
+    name: '标题服务',
+    protocol: 'openai-compatible',
+    baseUrl: 'http://127.0.0.1:18120/v1',
+    models: ['title-mini'],
+    defaultModel: 'title-mini',
+  });
+  await agent.updateSettings({
+    defaultProviderId: provider.id,
+    defaultModel: 'gpt-test',
+    helper: { providerId: helper.id, model: 'title-mini' },
+  });
+  const first = await agent.createSession();
+  expect((await agent.sendMessage({ sessionId: first.id, content: '测试辅助服务' })).title).toBe(
+    '独立标题',
+  );
+  expect(seenRequests.map((m) => m.model)).toEqual(['gpt-test', 'title-mini']);
+  await agent.deleteProvider(helper.id);
+  const second = await agent.createSession();
+  expect(
+    (
+      await agent.sendMessage({
+        sessionId: second.id,
+        content: '测试未配置辅助模型时的标题处理'.repeat(4),
+      })
+    ).title,
+  ).toBe('回退标题');
+  expect(seenRequests.slice(-2).map((m) => m.model)).toEqual(['gpt-test', 'gpt-test']);
+});
+
+test('任务元数据经审批后可联动标签、计划、归属、完成和重开，正文保持不变', async () => {
+  const { emptyContent } = await import('../src/domain');
+  let id = '',
+    systemId = '';
+  const finish = sseOpenAI([{ content: '完成' }]);
+  const { store, agent, broker, events } = await createHarness({
+    scriptedBodies: [
+      () =>
+        toolStep(
+          'host__tasks__update',
+          {
+            id,
+            systemId,
+            tags: ['发布'],
+            status: 'completed',
+            dueAt: '2024-05-01',
+            urgentAt: '2024-04-29',
+          },
+          'done',
+        ),
+      finish,
+      () => toolStep('host__tasks__update', { id, status: 'open' }, 'reopen'),
+      finish,
+    ],
+  });
+  systemId = store.mutate({ type: 'system.save', name: '目标系统' }).createdId!;
+  store.mutate({ type: 'task-tag.save', name: '发布', color: 'blue' });
+  id = store.mutate({
+    type: 'task.create',
+    draft: { title: '计划', content: emptyContent(), markdown: '部署说明', projectId: null },
+  }).createdId!;
+  const sessionId = (await agent.createSession()).id;
+  for (const [index, status] of ['completed', 'open'].entries()) {
+    const turn = agent.sendMessage({ sessionId, content: status });
+    const cards = await waiting(events, index + 1);
+    await agent.respondApproval(cards[index].token, true);
+    const out = await turn;
+    expect(out.messages.at(-1)?.approvals?.[0].error).toBeFalsy();
+    expect(
+      await broker.invoke(broker.agentCaller(), 'host.tasks.list', {
+        tag: '发布',
+        status,
+        from: 0,
+        to: Date.now() + 1000,
+      }),
+    ).toMatchObject([
+      {
+        id,
+        systemId,
+        status,
+        tags: ['发布'],
+        dueAt: { value: '2024-05-01' },
+        urgentAt: { value: '2024-04-29' },
+      },
+    ]);
+    expect(store.task(id).markdown).toBe('部署说明');
+  }
+});
+test('单条台账修改保留未提及字段，审批期间有并发修改则拒绝落盘', async () => {
+  let id = '',
+    systemId = '';
+  const change = () =>
+    toolStep('host__ledger__upsert', { id, systemId, kind: 'service', fields: { name: '修订后' } });
+  const { store, agent, events } = await createHarness({
+    scriptedBodies: [change, sseOpenAI([{ content: '已修改' }]), change],
+  });
+  systemId = store.mutate({ type: 'system.save', name: '支付' }).createdId!;
+  id = store.mutate({
+    type: 'service.save',
+    name: '原名称',
+    systemId,
+    repository: 'repo-example',
+    notes: '重要信息',
+  }).createdId!;
+  const sessionId = (await agent.createSession()).id;
+  const first = agent.sendMessage({ sessionId, content: '调整名称' });
+  const [card] = await waiting(events);
+  expect(JSON.stringify(card.diffLines)).toContain('原名称');
+  await agent.respondApproval(card.token, true);
+  await first;
+  expect(store.snapshot().services[0]).toMatchObject({
+    name: '修订后',
+    notes: '重要信息',
+    repository: 'repo-example',
+  });
+  await agent.undoLedger(sessionId, card.token);
+  expect(store.snapshot().services[0].name).toBe('原名称');
+  const second = agent.sendMessage({ sessionId, content: '再改' });
+  const next = (await waiting(events, 2))[1];
+  store.mutate({ type: 'service.save', id, systemId, name: '并发修改' });
+  await agent.respondApproval(next.token, true);
+  const out = await second;
+  expect(out.messages.at(-1)?.approvals?.[0].error).toMatch(/变化/);
+  expect(store.snapshot().services[0].name).toBe('并发修改');
 });

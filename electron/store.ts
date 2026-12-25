@@ -34,9 +34,10 @@ import { migrateSystemLedger } from './ledger-migration';
 import { migrateTools, toolTables } from './marketplace/migration';
 import { agentTables, migrateAgent } from './agent/migration';
 
+import { migrateProtocol } from './agent/portable';
 import { migrateKnowledge, knowledgeTables } from './knowledge/schema';
 import { KnowledgeLibrary, type KnowledgeOptions } from './knowledge/library';
-export const schemaVersion = 17;
+export const schemaVersion = 18;
 export const schemaTables = [
   ...toolTables,
   ...agentTables,
@@ -216,6 +217,7 @@ export class Store {
     migrateTools(db);
     migrateAgent(db);
     migrateKnowledge(db);
+    migrateProtocol(db);
     db.exec(`PRAGMA user_version=${schemaVersion}`);
     this.ledger = new Ledger(db);
     this.knowledge = new KnowledgeLibrary(db, this.directory, this.knowledgeOptions);
@@ -577,6 +579,12 @@ export class Store {
         case 'task.edit': {
           const old = this.task(command.id);
           if (old.deletedAt !== null) throw new Error('请先恢复此任务。');
+          if (command.complete !== undefined) {
+            if (typeof command.complete !== 'boolean') throw Error('任务状态无效。');
+            const end = command.complete ? (old.completedAt ?? now) : null;
+            validateTimes(old.startedAt, end);
+            this.db.prepare('UPDATE tasks SET completedAt=? WHERE id=?').run(end, command.id);
+          }
           const planning = {
             dueAt: command.dueAt === undefined ? old.dueAt : command.dueAt,
             urgentAt:

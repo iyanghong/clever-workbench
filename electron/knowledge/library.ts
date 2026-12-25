@@ -558,8 +558,8 @@ export class KnowledgeLibrary {
   }
   ledgerSource(id: string) {
     const file = this.file(id);
-    if (!['docx', 'xlsx', 'csv'].includes(file.doc.extension))
-      throw Error('仅支持 Word、Excel 和 CSV 文件。');
+    if (['other', 'legacy-office'].includes(file.doc.mediaKind))
+      throw Error('请先将文件另存为支持的格式。');
     if (readBytes(file.filename, 20 * 1024 * 1024).contentHash !== file.doc.contentHash)
       throw Error('文件已更改，请刷新后再导入。');
     return file;

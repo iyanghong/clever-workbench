@@ -1,4 +1,4 @@
-import { Button, Select, Tag } from 'antd';
+import { Button, Select, Tag, Input, Checkbox } from 'antd';
 import { FilesIcon, StackIcon, IntersectIcon, CheckCircleIcon } from '@phosphor-icons/react';
 import { Dialog } from '../../shared/Dialog';
 import { ledgerImportKinds, type ImportCandidate } from '../../ledger-import-types';
@@ -97,7 +97,43 @@ export function MatchPanel({
   );
 }
 
+export function NewEnvironment({
+  environments,
+  create,
+  suggestion,
+}: {
+  suggestion?: string;
+  environments: Snapshot['environments'];
+  create: (name: string) => void;
+}) {
+  const [name, setName] = useState(suggestion ?? '');
+  const duplicate = environments.some((e) => e.name.toLowerCase() === name.trim().toLowerCase());
+  return (
+    <div className="import-create-env">
+      <Input
+        maxLength={100}
+        value={name}
+        onChange={(e) => setName(e.target.value)}
+        aria-label="待建环境名称"
+        placeholder="填写新环境名称"
+      />
+      <Button
+        disabled={!name.trim() || duplicate}
+        onClick={() => {
+          create(name.trim());
+          setName('');
+        }}
+      >
+        同批新建环境
+      </Button>
+      {duplicate && <small>已存在同名环境</small>}
+    </div>
+  );
+}
+
 export function MappingDialog({
+  create,
+
   rows,
   environments,
   manual,
@@ -106,6 +142,7 @@ export function MappingDialog({
 }: {
   rows: ImportCandidate[];
   environments: Snapshot['environments'];
+  create: (name: string) => void;
   manual: Set<string>;
   close: () => void;
   apply: (changes: Map<string, string[]>) => void;
@@ -129,6 +166,7 @@ export function MappingDialog({
       onClose={close}
       description="仅调整尚未确认、尚未手动指定环境的新增行。多来源行需为各来源选择一致的通用范围或具体环境。"
     >
+      <NewEnvironment environments={environments} create={create} />
       {[...new Set(rows.flatMap(sourceLabels))].map((label) => (
         <label className="import-map-row" key={label}>
           <b>{label}</b>
@@ -156,6 +194,14 @@ export function MappingDialog({
 }
 
 export function ImportSummary({
+  environments,
+  docs,
+  links,
+  setLinks,
+  operationDoc,
+  setOperationDoc,
+  passwordCount,
+
   rows,
   targets,
   envLabel,
@@ -164,6 +210,13 @@ export function ImportSummary({
   working,
 }: {
   rows: ImportCandidate[];
+  environments: import('../../ledger-import-types').NewImportEnvironment[];
+  docs: { id: string; title: string }[];
+  links: string[];
+  setLinks: (ids: string[]) => void;
+  operationDoc: string | null;
+  setOperationDoc: (id: string | null) => void;
+  passwordCount: number;
   targets: ImportTarget[];
   envLabel: EnvLabel;
   edit: (row: ImportCandidate) => void;
@@ -185,6 +238,54 @@ export function ImportSummary({
         <small>共 {rows.length} 条已校对</small>
       </div>
       <div className="import-summary-body">
+        <section className="import-batch-detail">
+          {environments.length > 0 && (
+            <p>本次新建环境 · {environments.map((e) => e.name).join('、')}</p>
+          )}
+          <p>
+            {passwordCount
+              ? '写入 ' + passwordCount + ' 个新密码，需解锁凭据。已有密码保持不变。'
+              : '本次不写入密码，无需解锁凭据。'}
+          </p>
+          {!!docs.length &&
+            rows.some(
+              (r) => r.selected && ['node', 'service', 'job', 'backup'].includes(r.kind),
+            ) && (
+              <>
+                <h3>关联来源文档</h3>
+                <p>勾选的文档将关联本批服务与部署节点。运维记录仅补充一份文档，已有引用会保留。</p>
+                {docs.map((d) => (
+                  <Checkbox
+                    key={d.id}
+                    checked={links.includes(d.id)}
+                    onChange={(e) => {
+                      const next = e.target.checked
+                        ? [...links, d.id]
+                        : links.filter((id) => id !== d.id);
+                      setLinks(next);
+                      if (!operationDoc || !next.includes(operationDoc))
+                        setOperationDoc(next[0] ?? null);
+                    }}
+                  >
+                    {d.title}
+                  </Checkbox>
+                ))}
+                {links.length > 0 &&
+                  rows.some((r) => r.selected && ['job', 'backup'].includes(r.kind)) && (
+                    <Select
+                      aria-label="运维引用文档"
+                      allowClear
+                      value={operationDoc ?? undefined}
+                      placeholder="不关联运维记录"
+                      onChange={(v) => setOperationDoc(v ?? null)}
+                      options={docs
+                        .filter((d) => links.includes(d.id))
+                        .map((d) => ({ value: d.id, label: d.title }))}
+                    />
+                  )}
+              </>
+            )}
+        </section>
         {rows.map((r, i) => {
           const t = r.update && byId.get(r.update.targetId);
           return (
@@ -205,6 +306,7 @@ export function ImportSummary({
                     .filter((d) => r.update?.fields.includes(d.key))
                     .map((d) => (
                       <p key={d.key}>
+                        {d.key.startsWith('add') ? '追加' : ''}
                         {d.label}：{d.before || '空'} → {d.after}
                       </p>
                     ))}

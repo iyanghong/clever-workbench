@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import type { ImportCandidate, ImportAdvice, LocalImportModel } from '../src/ledger-import-types';
+import type { ImportCandidate, ImportAdvice } from '../src/ledger-import-types';
 import {
   endpointValues,
   importChanges,
@@ -9,7 +9,7 @@ import {
 } from '../src/ledger-import-matches';
 import { environmentsOverlap } from '../src/ledger-workspace-types';
 import { publicImportSources, type ParsedLedgerFile } from './ledger-import-source';
-import type { LocalOllama } from './local-ollama';
+import type { ImportModel } from './ledger-import-model';
 
 export function targetRevision(t: ImportTarget) {
   return createHash('sha256').update(JSON.stringify(t)).digest('hex');
@@ -38,8 +38,8 @@ function environmentMatches(text: string, envs: Env[]) {
 
 // The model selects only row-local choices. IDs, field values and writes are resolved by the application.
 export async function adviseImport(
-  runtime: Pick<LocalOllama, 'chat'> | null,
-  model: LocalImportModel,
+  runtime: ImportModel | null,
+  model: string,
   file: ParsedLedgerFile,
   candidates: ImportCandidate[],
   targets: ImportTarget[],
@@ -141,7 +141,10 @@ export async function adviseImport(
     const existing = old
       .filter((v) => v.t.kind === c.kind)
       .slice(0, 3)
-      .map(({ t }) => ({ target: t, diffs: importChanges(c, t) }));
+      .map(({ t }) => ({
+        target: t,
+        diffs: importChanges(c, t).filter((d) => !d.key.startsWith('addAccount:')),
+      }));
     return {
       c,
       advice,

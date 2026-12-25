@@ -17,6 +17,7 @@ export function updateFromCandidate(
   systemId: string,
   c: ImportCandidate,
   t: ImportTarget,
+  resolveServer: (ref: ImportCandidate['server']) => string | null,
 ) {
   const keys = new Set(c.update!.fields);
   const envs = c.update!.environmentOverride ? c.environmentIds! : t.environmentIds;
@@ -42,7 +43,7 @@ export function updateFromCandidate(
   if (t.kind === 'access') {
     const urls = t.addresses.map((a) => ({ ...a }));
     for (const a of c.addresses)
-      if (keys.has('url:' + a.id)) {
+      if (keys.has('url:' + a.id) || keys.has('addAddress:' + a.id)) {
         const old = matchedChild(t.addresses, c.addresses, a);
         if (old) urls.find((x) => x.id === old.id)!.url = a.url;
         else urls.push({ id: randomUUID(), label: a.label, url: a.url });
@@ -61,6 +62,17 @@ export function updateFromCandidate(
     const old = store.ledger.resource(id);
     const connections = t.connections.map((x) => ({ ...x }));
     for (const a of c.connections) {
+      if (keys.has('addConnection:' + a.id)) {
+        connections.push({
+          id: randomUUID(),
+          label: a.label,
+          address: a.address,
+          port: a.port,
+          role: a.role,
+          serverId: resolveServer(a.server),
+        });
+        continue;
+      }
       const selected = (['address', 'port', 'role'] as const).filter((k) =>
         keys.has('connection:' + a.id + ':' + k),
       );
@@ -126,6 +138,12 @@ export function updateFromCandidate(
     workspace.saveScope(scopeKind, id, {
       ...scopeFor(s.scopes, scopeKind, id, t.environmentIds[0]),
       environmentIds: envs,
+      tags: [
+        ...new Set([
+          ...(t.tags ?? []),
+          ...c.tags.map((x) => x.trim()).filter((tag) => keys.has('addTag:' + tag)),
+        ]),
+      ],
     });
   return id;
 }

@@ -32,6 +32,7 @@ export type AgentUiHandler = {
   ): void;
 };
 export class ActionUI {
+  private waiting = new Set<{ start: () => void; cancel: () => void }>();
   private current?: { token: string; finish: (yes: boolean, error?: string) => void };
   private tickets = new Map<string, Launch>();
   private agentHandlers = new Map<string, AgentUiHandler>();
@@ -58,6 +59,7 @@ export class ActionUI {
     return undefined;
   }
   reset() {
+    for (const pending of this.waiting) pending.cancel();
     this.tickets.clear();
     this.current?.finish(false, '动作已取消。');
   }
@@ -67,32 +69,67 @@ export class ActionUI {
   }
   private request(message: Prompt, ctx: ActionContext) {
     ctx.check();
-    if (this.current) throw Error('请等待上一个工作台请求完成。');
+    const mcp = [...ctx.caller.parents, ctx.caller].some(
+      (a) => a.kind === 'agent' && a.id === 'workbench-mcp',
+    );
+    if (this.current && !mcp) throw Error('请等待上一个工作台请求完成。');
+    if (this.waiting.size >= 24) throw Error('审批队列已满。');
     return new Promise<void>((resolve, reject) => {
       const { token } = message;
-      const cancel = () => finish(false, ctx.signal.reason?.message ?? '动作已取消。');
+      const cancel = () => finish(false, '操作已取消。');
       const finish = (yes: boolean, error?: string) => {
-        if (this.current?.token !== token) return;
-        this.current = undefined;
+        const showing = this.current?.token === token;
+        if (!this.waiting.delete(entry) && !showing) return;
         clearTimeout(timer);
         ctx.signal.removeEventListener('abort', cancel);
-        if (yes) return resolve();
-        reject(Error(error || '已取消操作。'));
+        if (showing) {
+          this.current = undefined;
+          if (!yes)
+            try {
+              this.send({ token, kind: 'cancel' });
+            } catch {}
+          queueMicrotask(() => {
+            if (!this.current) this.waiting.values().next().value?.start();
+          });
+        }
+        if (yes) resolve();
+        else reject(Error(error || '已取消操作。'));
+      };
+      const start = () => {
+        if (!this.waiting.delete(entry)) return;
+        this.current = { token, finish };
         try {
-          this.send({ token, kind: 'cancel' });
+          ctx.check();
+          this.send(message.kind === 'confirm' && mcp ? { ...message, mcp: true } : message);
         } catch {
-          /* The main window is closing. */
+          cancel();
         }
       };
-      const timer = setTimeout(() => finish(false, '工作台请求已过期。'), 120000);
-      this.current = { token, finish };
+      const entry = { start, cancel };
+      const timer = setTimeout(() => finish(false, '工作台请求已过期。'), mcp ? 300000 : 120000);
+      this.waiting.add(entry);
       ctx.signal.addEventListener('abort', cancel, { once: true });
-      try {
-        this.send(message);
-      } catch {
-        finish(false, '主窗口已关闭。');
-      }
+      if (!this.current) this.waiting.values().next().value?.start();
     });
+  }
+  reviewLedger(systemId: string, jobId: string, count: number, ctx: ActionContext) {
+    const handler = this.handlerFor(ctx);
+    if (!handler) throw Error('请在工作台 Agent 中发起导入。');
+    handler.queueUi(
+      {
+        actionId: 'host.ledger.draft',
+        title: '台账导入草稿',
+        description:
+          (count ? count + ' 条候选' : '来源已送入本机预检') + ' · 仅本次有效，校对后才可保存',
+        destination: {
+          module: 'ledger',
+          objectId: systemId,
+          section: 'knowledge-import',
+          launchTicket: jobId,
+        },
+      },
+      ctx,
+    );
   }
   async navigate(destination: ActionDestination, ctx: ActionContext) {
     const agentHandler = this.handlerFor(ctx);
@@ -118,6 +155,10 @@ export class ActionUI {
     return { opened: true };
   }
   confirm(details: ConfirmDetails, ctx: ActionContext) {
+    if (ctx.intercept) {
+      ctx.check();
+      return Promise.resolve(ctx.intercept(details));
+    }
     const agentHandler = this.handlerFor(ctx);
     if (agentHandler) {
       return ctx.suspendTimeout
@@ -132,7 +173,8 @@ export class ActionUI {
       selectNoteTarget: _select,
       ...wire
     } = details;
-    return this.request({ kind: 'confirm', token: randomUUID(), ...wire }, ctx);
+    const ask = () => this.request({ kind: 'confirm', token: randomUUID(), ...wire }, ctx);
+    return ctx.suspendTimeout ? ctx.suspendTimeout(ask) : ask();
   }
   changed(module: 'tasks' | 'documents' | 'ledger', objectId?: string) {
     this.send({ kind: 'refresh', token: randomUUID(), module, ...(objectId ? { objectId } : {}) });

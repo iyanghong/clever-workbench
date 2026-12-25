@@ -106,6 +106,8 @@ function permission(value: string) {
   return value;
 }
 const schemaFields = [
+  'default',
+  'examples',
   'type',
   'description',
   'enum',
@@ -177,7 +179,11 @@ export function schema(value: unknown, depth = 0): ActionSchema {
     }
     if (Number(item[min]) > Number(item[max])) throw Error('动作参数范围无效。');
   }
-  return item as ActionSchema;
+  const rule = item as ActionSchema;
+  if (item.default !== undefined) validateActionData(item.default, rule, '默认值');
+  if (item.examples !== undefined)
+    for (const e of list(item.examples, 8)) validateActionData(e, rule, '示例');
+  return rule;
 }
 const actionFields = ['name', 'title', 'mode', 'effect'];
 export function summary(value: unknown): ActionSummary {
@@ -192,11 +198,22 @@ export function actionList<T extends ActionSummary>(value: unknown, parse: (valu
   return actions;
 }
 export function toolAction(value: unknown): ToolAction {
-  const action = record(value, [...actionFields, 'description', 'inputSchema', 'outputSchema']);
+  const action = record(value, [
+    ...actionFields,
+    'description',
+    'inputSchema',
+    'outputSchema',
+    'tags',
+    'agentHint',
+  ]);
   const inputSchema = schema(action.inputSchema);
   if (inputSchema.type !== 'object') throw Error('动作输入必须为对象。');
   return {
     ...summary(action),
+    ...(action.tags !== undefined
+      ? { tags: list(action.tags, 16).map((s) => stringField(s, 50)) }
+      : {}),
+    ...(action.agentHint !== undefined ? { agentHint: stringField(action.agentHint, 500) } : {}),
     description: stringField(action.description, 1000),
     inputSchema,
     ...(action.outputSchema !== undefined ? { outputSchema: schema(action.outputSchema) } : {}),
@@ -233,14 +250,33 @@ export function metadata(m: Record<string, unknown>) {
 }
 export function manifest(value: unknown, appVersion?: string): ToolManifest {
   const m = record(value, [...metadataFields, 'schemaVersion', 'entry', 'actionsEntry']);
-  if (m.schemaVersion !== 1 || m.sdkVersion !== 1)
+  if (m.schemaVersion !== 1 || (m.sdkVersion !== 1 && m.sdkVersion !== 2))
     throw Error('工具包或 SDK 版本不支持，请升级工作台。');
   const meta = metadata(m);
+  if (
+    m.sdkVersion === 2 &&
+    (!meta.minAppVersion || compareVersions(meta.minAppVersion, '0.1.53') < 0)
+  )
+    throw Error('SDK v2 需要声明最低工作台版本 0.1.53。');
   if (meta.minAppVersion && appVersion && compareVersions(appVersion, meta.minAppVersion) < 0)
     throw Error('工具需要更高版本的工作台。');
   const entry = safePath(m.entry === undefined ? 'dist/index.html' : m.entry);
   if (!entry.endsWith('.html')) throw Error('工具界面入口须为 HTML。');
   const actions = actionList(m.actions === undefined ? [] : m.actions, toolAction);
+  if (m.sdkVersion === 1) {
+    const upgraded = (rule?: ActionSchema): boolean =>
+      !!rule &&
+      (rule.default !== undefined ||
+        !!rule.examples ||
+        upgraded(rule.items) ||
+        Object.values(rule.properties ?? {}).some(upgraded));
+    if (
+      actions.some(
+        (a) => a.tags || a.agentHint || upgraded(a.inputSchema) || upgraded(a.outputSchema),
+      )
+    )
+      throw Error('动作提示、标签、默认值和示例需要 SDK v2。');
+  }
   const actionsEntry =
     m.actionsEntry === undefined
       ? actions.some((a) => a.mode === 'headless')
@@ -250,7 +286,7 @@ export function manifest(value: unknown, appVersion?: string): ToolManifest {
   if (actionsEntry && !/\.m?js$/.test(actionsEntry)) throw Error('工具无头入口须为 JS 模块。');
   return {
     schemaVersion: 1,
-    sdkVersion: 1,
+    sdkVersion: m.sdkVersion,
     ...meta,
     entry,
     ...(actionsEntry ? { actionsEntry } : {}),
@@ -302,7 +338,30 @@ export function validateActionData(
   if (!schema) return;
   function validate(data: unknown, rule: ActionSchema, path: string) {
     const bad = (): never => {
-      throw Error(path + ' 不符合动作 Schema。');
+      const {
+        type,
+        enum: values,
+        minimum,
+        maximum,
+        minLength,
+        maxLength,
+        minItems,
+        maxItems,
+      } = rule;
+      throw Error(
+        path +
+          ' 不符合动作 Schema。期望 ' +
+          JSON.stringify({
+            type,
+            enum: values,
+            minimum,
+            maximum,
+            minLength,
+            maxLength,
+            minItems,
+            maxItems,
+          }),
+      );
     };
     if (rule.enum && !rule.enum.some((v) => v === data)) bad();
     switch (rule.type) {
@@ -310,10 +369,14 @@ export function validateActionData(
         if (!data || Array.isArray(data) || typeof data !== 'object') return bad();
         const props = rule.properties ?? {};
         for (const key of rule.required ?? [])
-          if (!Object.hasOwn(data, key)) throw Error(path + ' 缺少 ' + key + '。');
+          if (!Object.hasOwn(data, key))
+            throw Error(path + ' 缺少 ' + key + '。期望 ' + props[key]?.type);
         for (const [key, item] of Object.entries(data)) {
           if (Object.hasOwn(props, key)) validate(item, props[key], path + '.' + key);
-          else if (rule.additionalProperties === false) bad();
+          else if (rule.additionalProperties === false)
+            throw Error(
+              path + '.' + key + ' 不符合动作 Schema。可用字段 ' + Object.keys(props).join('、'),
+            );
         }
         break;
       }

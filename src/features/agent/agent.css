@@ -1,6 +1,7 @@
 .agent-panel {
-  width: 420px;
-  max-width: 46vw;
+  position: relative;
+  width: var(--chat-width, 420px);
+  max-width: calc(100vw - 250px);
   min-width: 340px;
   flex-shrink: 0;
   display: flex;
@@ -935,4 +936,209 @@
 }
 .agent-consent-box {
   overflow-wrap: anywhere;
+}
+
+.agent-resizer {
+  position: absolute;
+  left: 0;
+  inset-block: 0;
+  width: 6px;
+  cursor: ew-resize;
+  touch-action: none;
+  z-index: 2;
+  app-region: no-drag;
+}
+.agent-resizer:hover,
+.agent-resizer:focus-visible {
+  background: var(--accent);
+}
+.agent-batch,
+.agent-edit label,
+.agent-thought {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  align-items: center;
+  padding: 6px;
+  color: var(--secondary);
+}
+.agent-batch {
+  border-top: 1px solid var(--line);
+}
+.agent-edit label {
+  display: grid;
+  min-width: 0;
+}
+.agent-panel .agent-msg,
+.agent-panel .agent-msg > * {
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+.agent-panel :is(pre, table, .agent-diff-preview, .agent-msg-bubble, .agent-thought) {
+  max-width: 100%;
+  overflow: auto;
+}
+.agent-panel :is(.agent-card-actions, .agent-approval-resolved-bar) {
+  flex-wrap: wrap;
+}
+.agent-thought summary {
+  cursor: pointer;
+}
+@media (max-width: 960px) {
+  .agent-wide,
+  .agent-resizer {
+    display: none;
+  }
+  .agent-panel {
+    min-width: 0;
+  }
+}
+
+.agent-files,
+.agent-commands {
+  max-height: 165px;
+  overflow: auto;
+  display: grid;
+  gap: 4px;
+}
+.agent-files > div,
+.agent-commands button {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  overflow-wrap: anywhere;
+  text-align: left;
+  padding: 5px;
+  border-radius: 6px;
+  font-size: 12px;
+  background: var(--bg);
+  color: var(--text);
+}
+.agent-files details {
+  flex: 1;
+  min-width: 0;
+}
+.agent-files img {
+  max-width: 80px;
+  max-height: 60px;
+  object-fit: contain;
+}
+.agent-files .error-text {
+  color: var(--danger);
+  flex-wrap: wrap;
+}
+.agent-commands button[aria-selected='true'] {
+  background: var(--selected);
+  color: var(--accent);
+}
+.agent-composer-actions {
+  flex-wrap: wrap;
+}
+
+.agent-ask,
+.agent-ask * {
+  app-region: no-drag;
+  -webkit-app-region: no-drag;
+}
+.agent-questions {
+  display: grid;
+  gap: 16px;
+  max-height: 58vh;
+  overflow: auto;
+  padding: 2px 6px 6px;
+}
+.agent-questions fieldset {
+  border: 0;
+  min-width: 0;
+  padding: 0;
+  margin: 0;
+}
+.agent-questions legend {
+  font-weight: 600;
+  margin-bottom: 6px;
+  overflow-wrap: anywhere;
+}
+.agent-questions button {
+  margin: 6px 6px 0 0;
+  white-space: normal;
+  height: auto;
+}
+.ask-option {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  cursor: pointer;
+  padding: 7px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  margin: 4px 0;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+.ask-option:has(:checked) {
+  background: var(--selected);
+  border-color: var(--accent);
+}
+.ask-option small {
+  display: block;
+  color: var(--secondary);
+}
+.ask-option b {
+  color: var(--accent);
+  font-size: 12px;
+  margin-left: 8px;
+}
+.agent-ask .modal-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+@media (min-width: 961px) {
+  .agent-panel[data-wide='true'] {
+    position: absolute;
+    inset-block: 0;
+    right: 0;
+    z-index: 20;
+    box-shadow: -6px 0 22px color-mix(in srgb, var(--text) 10%, transparent);
+  }
+}
+.ask-option:focus-within {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+.agent-ask .agent-questions {
+  scroll-padding: 8px;
+  grid-template-columns: minmax(0, 1fr);
+}
+.agent-ask fieldset legend,
+.ask-option span {
+  max-width: 100%;
+  min-width: 0;
+}
+.agent-ask .modal-actions button {
+  white-space: normal;
+  height: auto;
+  min-height: 32px;
+}
+
+.agent-answers {
+  scroll-margin-block: 10px;
+}
+.agent-answers summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+.agent-answers > div {
+  border-top: 1px solid var(--line);
+  padding-block: 8px;
+}
+.agent-answers > div strong {
+  display: block;
+  color: var(--secondary);
+  font-size: 12px;
+}
+.agent-answers > div p {
+  margin: 3px 0 0;
 }

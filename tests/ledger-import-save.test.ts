@@ -553,7 +553,9 @@ test('local advice uses source rows, sibling rows, nearby existing objects and f
     blocks: [{ location: '表格 1', headingId: 'h', rows: [['n']] }],
   };
   const runtime = {
-    chat: async (...args: Parameters<import('../electron/local-ollama').LocalOllama['chat']>) => {
+    chat: async (
+      ...args: Parameters<import('../electron/ledger-import-model').ImportModel['chat']>
+    ) => {
       expect(JSON.stringify(args[1])).not.toContain('do-not-send-account');
       const ctx = JSON.parse(args[1][1].content);
       expect(ctx.r0.peers[0].row).toBe(2);
@@ -615,4 +617,129 @@ test('local advice uses source rows, sibling rows, nearby existing objects and f
   }
   expect(comparison.advice).toMatchObject({ action: 'new', targetId: target, fields: ['address'] });
   expect(comparison.update).toBeUndefined();
+});
+
+test('重叠同名不能通过保留为新增放行，低风险预览排除密码和重复端点', async () => {
+  const { store, vault, systemId, environmentId } = setup();
+  const base = candidate('资源', 'server', [environmentId]);
+  base.address = '192.0.2.8';
+  vault.captureImport(batch(systemId, [base]));
+  const duplicate = { ...base, id: 'dup', confirmDuplicate: true, environmentIds: [] };
+  const other = { ...candidate('可导入', 'server'), reviewed: false };
+  const sensitive = {
+    ...candidate('含密码', 'access'),
+    accounts: [{ id: 'a', name: '读', username: 'u', notes: '', passwordRef: 's5' }],
+  };
+  const { importCandidateProblems, lowRiskIds } = await import('../src/ledger-import-review');
+  const rows = [duplicate, other, sensitive];
+  expect(importCandidateProblems(store.snapshot(), systemId, 'all', rows).dup.join()).toContain(
+    '同名',
+  );
+  expect([...lowRiskIds(store.snapshot(), systemId, 'all', rows, {})]).toEqual(['可导入']);
+});
+
+test('一次确认新建环境、追加账号密码与连接标签、关联文档，失败不留半批数据', async () => {
+  const { store, vault, systemId, environmentId } = setup();
+  await vault.initialize('test-import-master');
+  const old = {
+    ...candidate('订单库', 'database', [environmentId]),
+    tags: ['保留'],
+    accounts: [{ id: 'a1', name: '管理', username: 'admin', passwordRef: 's1', notes: '' }],
+    connections: [
+      { id: 'c1', label: '主库', address: 'db-a', port: '3306', role: '', server: null },
+    ],
+  };
+  vault.captureImport(batch(systemId, [old], { a1: 'kept-secret' }));
+  const kb = store.knowledge;
+  fs.writeFileSync(path.join(kb.spaces.root(kb.spaces.get().id), '运维.md'), '操作说明');
+  await kb.refresh();
+  const snap = store.snapshot(),
+    doc = snap.documents.find((d) => d.relativePath === '运维.md')!;
+  const t = importTargets(snap, systemId).find((t) => t.kind === 'database')!;
+  const row = {
+    ...candidate('更新', 'database', [environmentId]),
+    name: t.name,
+    tags: ['保留', '新标签'],
+    accounts: [{ id: 'a2', name: '只读', username: 'reader', passwordRef: 's2', notes: '' }],
+    connections: [
+      { id: 'c2', label: '备库', address: 'db-b', port: '3307', role: '', server: null },
+    ],
+    update: { targetId: t.id, fields: ['addAccount:a2', 'addConnection:c2', 'addTag:新标签'] },
+  };
+  const service = candidate('结算', 'service', ['new:1']);
+  const node = { ...candidate('北区节点', 'node', ['new:1']), service: { candidate: service.id } };
+  const op = candidate('对账', 'job', ['new:1']);
+  const payload = {
+    ...batch(systemId, [service, node, op, row], { a2: 'received-secret' }),
+    newEnvironments: [{ tempId: 'new:1', name: '联调' }],
+    linkDocumentIds: [doc.id],
+    targetRevisions: new Map([[t.id, targetRevision(t)]]),
+  };
+  expect(() => vault.captureImport({ ...payload, targetRevisions: new Map() })).toThrow(/修改/);
+  expect(store.snapshot().environments).toHaveLength(1);
+  expect(store.snapshot().accounts).toHaveLength(1);
+  const saved = vault.captureImport(payload).snapshot;
+  expect(saved.services[0].documentIds).toEqual([doc.id]);
+  expect(saved.deploymentNodes[0].documentIds).toEqual([doc.id]);
+  expect(saved.operations[0].documentId).toBe(doc.id);
+  expect(saved.deploymentNodes[0].environmentId).toBe(
+    saved.environments.find((e) => e.name === '联调')!.id,
+  );
+  expect(saved.resources[0].connections!.map((c) => c.address)).toEqual(['db-a', 'db-b']);
+  expect(saved.scopes.find((s) => s.ownerId === t.id)?.tags).toEqual(['保留', '新标签']);
+  expect(vault.read(saved.accounts.find((a) => a.username === 'admin')!.id, 'password')).toBe(
+    'kept-secret',
+  );
+  expect(vault.read(saved.accounts.find((a) => a.username === 'reader')!.id, 'password')).toBe(
+    'received-secret',
+  );
+  expect(vault.captureImport(payload).snapshot.accounts).toHaveLength(2);
+});
+
+test('增量追加地址时保留首选地址，拒绝把手填令牌写入普通说明，拒绝跨系统文档', async () => {
+  const { store, vault, systemId, environmentId } = setup();
+  const row = {
+    ...candidate('original', 'access', [environmentId]),
+    addresses: [{ id: 'web', label: '主站', url: 'https://main.example.invalid' }],
+  };
+  const initial = vault.captureImport(batch(systemId, [row])).snapshot;
+  const t = importTargets(initial, systemId).find((t) => t.kind === 'access')!;
+  const targetRevisions = new Map([[t.id, targetRevision(t)]]);
+  const update = {
+    ...candidate('new', 'access', [environmentId]),
+    addresses: [{ id: 'admin', label: '管理', url: 'https://admin.example.invalid' }],
+    update: { targetId: t.id, fields: ['addAddress:admin'] },
+  };
+  const next = { ...batch(systemId, [update]), targetRevisions };
+  const other = store.mutate({ type: 'system.save', name: '其他系统' }).createdId!;
+  const kb = store.knowledge;
+  const root = kb.spaces.root(kb.spaces.get().id);
+  fs.writeFileSync(path.join(root, '跨系统.md'), '其他系统');
+  await kb.refresh();
+  const doc = store.snapshot().documents.find((d) => d.relativePath === '跨系统.md')!;
+  store.mutate({
+    type: 'document.properties',
+    id: doc.id,
+    title: doc.title,
+    systemId: other,
+    projectId: null,
+    environmentId: null,
+    resourceId: null,
+  });
+  expect(() => vault.captureImport({ ...next, linkDocumentIds: [doc.id] })).toThrow(/本系统/);
+  expect(() =>
+    vault.captureImport({
+      ...next,
+      candidates: [
+        {
+          ...update,
+          notes: 'Authorization: Bearer fixture-1234567',
+          update: { targetId: t.id, fields: ['notes'] },
+        },
+      ],
+    }),
+  ).toThrow(/凭据|秘密/);
+  const saved = vault.captureImport(next).snapshot.accessEntries[0];
+  expect(saved.preferredAddressId).toBe(initial.accessEntries[0].preferredAddressId);
+  expect(saved.addresses.map((a) => a.label)).toEqual(['主站', '管理']);
 });

@@ -1,4 +1,7 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useImportPanel } from '../ledger/ImportAssistant';
+import { AskBlock, AskDialog, type Draft as AnswerDraft } from './Clarification';
+import { ApprovalEditor, segments, batchBlock, type Edited } from './Transcript';
+import { Fragment, useCallback, useEffect, useRef, useState } from 'react';
 import { Button, Input, Select, Tooltip } from 'antd';
 import {
   ArrowCounterClockwiseIcon,
@@ -63,6 +66,9 @@ const toolStatusLabels: Record<string, string> = {
   ui_card: '待点击打开',
 };
 
+import { useLiveTool } from '../../live-tool';
+import { builtins, capabilitiesFor, type Attachment, type SlashCommand } from '../../agent-v2';
+import { appendDelta } from '../../agent-v2';
 export function AgentPanel({
   open,
   onClose,
@@ -90,6 +96,11 @@ export function AgentPanel({
   const [sessionQuery, setSessionQuery] = useState('');
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameValue, setRenameValue] = useState('');
+  const [files, setFiles] = useState<(Attachment & { url?: string })[]>([]);
+  const [allowSensitive, setAllowSensitive] = useState(false);
+  const filePicker = useRef<HTMLInputElement>(null);
+  const [cursor, setCursor] = useState(0);
+  const [hideCommands, setHideCommands] = useState(false);
   const [input, setInput] = useState('');
   const [attachContext, setAttachContext] = useState(true);
   const [mountedContexts, setMountedContexts] = useState<AgentPageContext[]>([]);
@@ -100,6 +111,28 @@ export function AgentPanel({
   const [error, setError] = useState('');
   const [streaming, setStreaming] = useState(false);
   const [targets, setTargets] = useState<Record<string, NoteTarget>>({});
+  const [askId, setAskId] = useState('');
+  const [answers, setAnswers] = useState<Record<string, AnswerDraft[]>>({});
+  const asked = activeSession?.messages
+    .flatMap((m) => m.timeline ?? [])
+    .find((b) => b.kind === 'ask' && b.card.id === askId && b.card.status === 'pending');
+  const [edits, setEdits] = useState<Record<string, Edited>>({});
+  const [unchecked, setUnchecked] = useState<Record<string, boolean>>({});
+  const [retry, setRetry] = useState<{
+    id: string;
+    text: string;
+    writes: boolean;
+    sensitive?: boolean;
+    allow?: boolean;
+  }>();
+  const [wide, setWide] = useState(false);
+  const [width, setWidth] = useState(() => Number(localStorage.getItem('agent.width')) || 420);
+  const resize = (v: number) => {
+    v = Math.max(340, Math.min(window.innerWidth - 300, v));
+    localStorage.setItem('agent.width', String(v));
+    setWidth(v);
+    setWide(false);
+  };
   const [submittingApprovals, setSubmittingApprovals] = useState<Set<string>>(() => new Set());
   const [consentPrompt, setConsentPrompt] = useState<{
     providerId: string;
@@ -124,6 +157,7 @@ export function AgentPanel({
     setAttachContext(true);
   }, [pageContext?.kind, pageContext?.id]);
 
+  const reviewPanel = useImportPanel();
   // Esc closes mount picker -> audit drawer -> session drawer -> panel and returns focus to toolbar trigger.
   useEffect(() => {
     if (!open) return;
@@ -173,12 +207,12 @@ export function AgentPanel({
   );
 
   useEffect(() => {
-    if (!open) return;
+    if (!open || reviewPanel.dedicated) return;
     void refreshStateAndSessions(true);
     return window.desktop.knowledge.onChanged(() => {
       void refreshStateAndSessions(false);
     });
-  }, [open, refreshStateAndSessions]);
+  }, [open, reviewPanel.dedicated, refreshStateAndSessions]);
 
   useEffect(() => {
     const unsub = window.desktop.agent.onEvent((event) => {
@@ -188,6 +222,38 @@ export function AgentPanel({
       }
       if (event.kind === 'index-changed') {
         setAgentState((prev) => (prev ? { ...prev, indexStatus: event.status } : prev));
+        return;
+      }
+      if (event.kind === 'clarification') {
+        if (event.card.status === 'pending') setAskId(event.card.id);
+        else {
+          setAskId((current) => (current === event.card.id ? '' : current));
+          setAnswers((prev) => {
+            const next = { ...prev };
+            delete next[event.card.id];
+            return next;
+          });
+        }
+        setActiveSession((prev) =>
+          !prev || prev.id !== event.sessionId
+            ? prev
+            : {
+                ...prev,
+                messages: prev.messages.map((m) => {
+                  if (m.id !== event.messageId) return m;
+                  const block = { kind: 'ask' as const, card: event.card };
+                  const timeline = m.timeline ?? [];
+                  return {
+                    ...m,
+                    timeline: timeline.some((b) => b.kind === 'ask' && b.card.id === event.card.id)
+                      ? timeline.map((b) =>
+                          b.kind === 'ask' && b.card.id === event.card.id ? block : b,
+                        )
+                      : [...timeline, block],
+                  };
+                }),
+              },
+        );
         return;
       }
       if (event.kind === 'stream-start') {
@@ -207,7 +273,17 @@ export function AgentPanel({
           return {
             ...prev,
             messages: prev.messages.map((m) =>
-              m.id === event.messageId ? { ...m, content: m.content + event.delta } : m,
+              m.id === event.messageId
+                ? {
+                    ...m,
+                    timeline: appendDelta(
+                      m.timeline,
+                      event.thinking ? 'thinking' : 'text',
+                      event.delta,
+                    ),
+                    content: m.content + (event.thinking ? '' : event.delta),
+                  }
+                : m,
             ),
           };
         });
@@ -226,7 +302,14 @@ export function AgentPanel({
               const nextCalls = found
                 ? existing.map((t) => (t.id === event.toolCall.id ? event.toolCall : t))
                 : [...existing, event.toolCall];
-              return { ...m, toolCalls: nextCalls };
+              return {
+                ...m,
+                toolCalls: nextCalls,
+                timeline:
+                  found || event.toolCall.actionId === 'agent__ask_user'
+                    ? m.timeline
+                    : [...(m.timeline ?? []), { kind: 'tool' as const, id: event.toolCall.id }],
+              };
             }),
           };
         });
@@ -240,7 +323,11 @@ export function AgentPanel({
             ...prev,
             messages: prev.messages.map((m) =>
               m.id === event.messageId
-                ? { ...m, approvals: [...(m.approvals ?? []), event.card] }
+                ? {
+                    ...m,
+                    timeline: batchBlock(m.timeline, event.card, m.approvals?.at(-1)),
+                    approvals: [...(m.approvals ?? []), event.card],
+                  }
                 : m,
             ),
           };
@@ -303,7 +390,11 @@ export function AgentPanel({
             ...prev,
             messages: prev.messages.map((m) =>
               m.id === event.messageId
-                ? { ...m, uiCards: [...(m.uiCards ?? []), event.card] }
+                ? {
+                    ...m,
+                    timeline: [...(m.timeline ?? []), { kind: 'ui' as const, id: event.card.id }],
+                    uiCards: [...(m.uiCards ?? []), event.card],
+                  }
                 : m,
             ),
           };
@@ -341,7 +432,10 @@ export function AgentPanel({
             .then(setActiveSession)
             .catch(() => {});
         }
-        void window.desktop.agent.listSessions(sessionQuery).then(setSessions).catch(() => {});
+        void window.desktop.agent
+          .listSessions(sessionQuery)
+          .then(setSessions)
+          .catch(() => {});
       }
     });
     return unsub;
@@ -356,8 +450,68 @@ export function AgentPanel({
     activeSession?.providerId ?? agentState?.settings.defaultProviderId ?? null;
   const currentProvider = enabledProviders.find((p) => p.id === currentProviderId) ?? null;
   const currentModel =
-    activeSession?.model || agentState?.settings.defaultModel || currentProvider?.defaultModel || '';
+    activeSession?.model ||
+    agentState?.settings.defaultModel ||
+    currentProvider?.defaultModel ||
+    '';
 
+  const commands =
+    !hideCommands && /^\/[\w-]*$/.test(input)
+      ? [...builtins, ...(agentState?.settings.commands ?? [])].filter((c) =>
+          c.trigger.startsWith(input),
+        )
+      : [];
+  const insertCommand = (c: SlashCommand) => {
+    setInput(
+      [c.template, c.scope ? '建议范围 ' + c.scope : '', c.tools ? '推荐工具 ' + c.tools : '']
+        .filter(Boolean)
+        .join('\n') + ' ',
+    );
+    setHideCommands(true);
+  };
+  const remote = !!currentProvider && isRemoteEndpointUrl(currentProvider.baseUrl);
+  const noVision =
+    files.some((f) => !!f.url) &&
+    !capabilitiesFor(currentModel, currentProvider?.capabilities).vision;
+  const sensitive = files.some((f) => f.sensitive);
+  const filesRef = useRef(files);
+  filesRef.current = files;
+  useEffect(() => {
+    const id = activeSession?.id;
+    setFiles([]);
+    setAllowSensitive(false);
+    return () => {
+      for (const f of filesRef.current) {
+        if (f.url) URL.revokeObjectURL(f.url);
+        if (id) void window.desktop.agent.removeAttachment(id, f.id).catch(() => {});
+      }
+    };
+  }, [activeSession?.id]);
+  useEffect(() => setAllowSensitive(false), [currentProviderId, currentModel]);
+  async function attach(list: FileList | null) {
+    const id = activeSession?.id;
+    if (!id || !list || streaming) return;
+    setAllowSensitive(false);
+    try {
+      for (const file of Array.from(list)) {
+        if (file.size > 5242880 || filesRef.current.length >= 6)
+          throw Error('单个文件最多 5 MB，每次最多 6 个。');
+        const meta = await window.desktop.agent.attach(
+          id,
+          file.name,
+          new Uint8Array(await file.arrayBuffer()),
+        );
+        if (activeSessionIdRef.current !== id) {
+          await window.desktop.agent.removeAttachment(id, meta.id);
+          continue;
+        }
+        const url = meta.mime.startsWith('image/') ? URL.createObjectURL(file) : undefined;
+        setFiles((prev) => [...prev, { ...meta, url }]);
+      }
+    } catch (e) {
+      setError(cleanIpcError(e));
+    }
+  }
   const modelOptions = enabledProviders.flatMap((p) =>
     p.models.map((m, idx) => ({
       key: `${p.id}#${idx}`,
@@ -480,10 +634,15 @@ export function AgentPanel({
   }
 
   // Never show or attach a pageContext that is marked excluded (directly or via owning system)!
+  const live = useLiveTool();
+  const [omitTool, setOmitTool] = useState(false);
+  useEffect(() => setOmitTool(false), [live?.toolId]);
   const visiblePageContext = pageContext && !isContextExcluded(pageContext) ? pageContext : null;
 
   const vaultLockedForChat =
-    vault.status.mode === 'password' && !vault.status.unlocked && Boolean(currentProvider?.hasApiKey);
+    vault.status.mode === 'password' &&
+    !vault.status.unlocked &&
+    Boolean(currentProvider?.hasApiKey);
 
   async function handleModelChange(optionKey: string) {
     if (!activeSession) return;
@@ -521,6 +680,14 @@ export function AgentPanel({
   ) {
     const targetSess = overrides?.targetSession ?? activeSession;
     if (!targetSess || streaming || !text.trim()) return;
+    if (files.length && overrides?.mounted) {
+      setError('请先处理输入框中的临时附件。');
+      return;
+    }
+    if (noVision || (sensitive && remote && !allowSensitive)) {
+      setError(noVision ? '请切换视觉模型或移除图片。' : '请先确认敏感附件外发。');
+      return;
+    }
     if (overrides?.mounted?.some(isContextExcluded)) {
       setError('所选资料未授权、已失联或待审核，请检查空间权限与文件状态。');
       return;
@@ -565,11 +732,20 @@ export function AgentPanel({
     try {
       const updated = await window.desktop.agent.sendMessage({
         sessionId: targetSess.id,
+        attachmentIds: files.map((f) => f.id),
+        allowSensitive,
         content: text,
+        toolContext:
+          live && !omitTool && !effectiveMounted.length
+            ? { toolId: live.toolId, title: live.title, data: live.data }
+            : undefined,
         pageContext: effectiveMounted.length ? null : attachContext ? visiblePageContext : null,
         mountedContexts: effectiveMounted.length ? effectiveMounted : undefined,
         scopeLocked: effectiveMounted.length ? effectiveLocked : false,
       });
+      for (const f of files) if (f.url) URL.revokeObjectURL(f.url);
+      setFiles([]);
+      setAllowSensitive(false);
       setActiveSession(updated);
       setSessions(await window.desktop.agent.listSessions(sessionQuery));
     } catch (cause) {
@@ -618,6 +794,24 @@ export function AgentPanel({
   ]);
 
   if (!open) return null;
+  if (reviewPanel.dedicated)
+    return (
+      <aside className="agent-panel" aria-label="工作台 Agent 导入纠偏">
+        <header className="agent-panel-header">
+          <div className="agent-panel-title">
+            <RobotIcon size={18} />
+            导入纠偏
+          </div>
+          <Button size="small" onClick={() => reviewPanel.switchMode(false)}>
+            普通对话
+          </Button>
+          <Button size="small" onClick={onClose}>
+            返回校对
+          </Button>
+        </header>
+        <div className="import-chat" ref={reviewPanel.attach} />
+      </aside>
+    );
 
   async function handleCaptureConversation() {
     if (!activeSession || streaming || !activeSession.messages.length) return;
@@ -664,6 +858,7 @@ export function AgentPanel({
         token,
         approved,
         approved ? targets[token] : undefined,
+        approved ? edits[token]?.input : undefined,
       );
       setTargets((prev) => {
         const next = { ...prev };
@@ -707,12 +902,108 @@ export function AgentPanel({
   const canContinue = !streaming && lastMessage?.status === 'paused_max_steps';
 
   return (
-    <aside className="agent-panel" aria-label="工作台 Agent 对话面板">
+    <aside
+      className="agent-panel"
+      data-wide={wide}
+      style={{ '--chat-width': wide ? 'min(76vw, 1160px)' : width + 'px' } as React.CSSProperties}
+      aria-label="工作台 Agent 对话面板"
+    >
+      <div
+        className="agent-resizer"
+        role="separator"
+        aria-label="调整对话宽度"
+        aria-orientation="vertical"
+        tabIndex={0}
+        onPointerDown={(e) => e.currentTarget.setPointerCapture(e.pointerId)}
+        onPointerMove={(e) => {
+          if (e.currentTarget.hasPointerCapture(e.pointerId)) resize(window.innerWidth - e.clientX);
+        }}
+        onKeyDown={(e) => {
+          if (['ArrowLeft', 'ArrowRight'].includes(e.key))
+            resize(width + (e.key === 'ArrowLeft' ? 24 : -24));
+        }}
+      />
+      {asked?.kind === 'ask' && (
+        <AskDialog
+          key={askId}
+          card={asked.card}
+          drafts={answers[askId] ?? []}
+          setDrafts={(v) => setAnswers((prev) => ({ ...prev, [askId]: v }))}
+          close={() => setAskId('')}
+        />
+      )}
+      {retry && (
+        <Dialog title="编辑并重新发送" onClose={() => setRetry(undefined)}>
+          <p>将从这条消息重新生成，后续对话会被截断。</p>
+          {retry.sensitive && remote && (
+            <label>
+              <input
+                type="checkbox"
+                checked={!!retry.allow}
+                onChange={(e) => setRetry({ ...retry, allow: e.target.checked })}
+              />
+              允许本次向云端重发含疑似凭据的原附件
+            </label>
+          )}
+          {retry.writes && (
+            <p role="alert">已写入工作台的台账、任务或文档改动会保留且不会自动回滚。</p>
+          )}
+          <Input.TextArea
+            aria-label="修改后的消息"
+            rows={5}
+            value={retry.text}
+            onChange={(e) => setRetry({ ...retry, text: e.target.value })}
+          />
+          <Button
+            type="primary"
+            disabled={
+              !retry.text.trim() || streaming || !!(retry.sensitive && remote && !retry.allow)
+            }
+            onClick={async () => {
+              if (!activeSession) return;
+              if (retry.sensitive && remote && !retry.allow) return;
+              setRetry(undefined);
+              setStreaming(true);
+              try {
+                setActiveSession(
+                  await window.desktop.agent.retryMessage(
+                    activeSession.id,
+                    retry.id,
+                    retry.text,
+                    retry.writes,
+                    retry.allow,
+                  ),
+                );
+              } catch (e) {
+                setError(cleanIpcError(e));
+              } finally {
+                setStreaming(false);
+              }
+            }}
+          >
+            确认重发
+          </Button>
+        </Dialog>
+      )}
       <header className="agent-panel-header">
         <div className="agent-panel-title">
           <RobotIcon size={18} />
           <span>{activeSession?.title || '工作台 Agent'}</span>
         </div>
+        {reviewPanel.id && (
+          <Button size="small" onClick={reviewPanel.show}>
+            导入纠偏
+          </Button>
+        )}
+        <Button
+          type="text"
+          size="small"
+          className="agent-wide"
+          aria-pressed={wide}
+          onClick={() => setWide(!wide)}
+        >
+          {wide ? '还原' : '宽屏'}
+        </Button>
         <Tooltip title="知识库体检">
           <Button
             type={showAudit ? 'primary' : 'text'}
@@ -981,7 +1272,7 @@ export function AgentPanel({
             </p>
           </div>
         ) : (
-          activeSession.messages.map((msg) => (
+          activeSession.messages.map((msg, index) => (
             <article key={msg.id} className={`agent-msg ${msg.role}`}>
               {msg.mountedContexts && msg.mountedContexts.length > 0 ? (
                 <div className="agent-msg-context-tags">
@@ -1000,198 +1291,349 @@ export function AgentPanel({
                 )
               )}
 
-              {msg.toolCalls && msg.toolCalls.length > 0 && (
-                <div className="agent-tool-list">
-                  {msg.toolCalls.map((tc) => (
-                    <details key={tc.id} className="agent-tool-item">
-                      <summary>
-                        <span>{tc.title}</span>
-                        <span className={`agent-tool-status ${tc.status}`}>
-                          {toolStatusLabels[tc.status] ?? tc.status}
-                        </span>
-                      </summary>
-                      <div className="agent-tool-detail">
-                        <small>动作：{tc.actionId}</small>
-                        <pre>{JSON.stringify(tc.input, null, 2)}</pre>
-                        {tc.summary && <small>摘要：{tc.summary}</small>}
-                        {tc.output !== undefined && (
-                          <pre>
-                            {typeof tc.output === 'string'
-                              ? tc.output
-                              : JSON.stringify(tc.output, null, 2)}
-                          </pre>
-                        )}
-                        {tc.error && <small className="error-text">{tc.error}</small>}
-                      </div>
-                    </details>
-                  ))}
-                </div>
+              {msg.attachments?.map((a) => (
+                <small key={a.id}>
+                  {a.name} · {a.size} B{a.sensitive ? ' · 敏感附件' : ''}
+                </small>
+              ))}
+              {msg.usage && (
+                <small>
+                  本轮 {msg.usage.input + msg.usage.output} Tokens · 命中缓存 {msg.usage.cached} ·
+                  上下文 {((100 * msg.usage.context) / msg.usage.window).toFixed(1)}%
+                </small>
               )}
-
-              {msg.approvals &&
-                msg.approvals.map((card) => (
-                  <div
-                    key={card.token}
-                    className={`agent-approval-card ${card.status !== 'pending' ? 'resolved' : ''}`}
-                    role="region"
-                    aria-label={`待确认操作 ${card.title}`}
-                  >
-                    <strong>确认{card.title}</strong>
-                    <div className="agent-approval-chain">调用链：{card.chain.join(' → ')}</div>
-                    <div>
-                      对象：{card.subject}
-                      {card.noteExtension ? '.' + card.noteExtension : ''}
+              {segments(msg).map((msg, part) => (
+                <Fragment key={part}>
+                  {msg.toolCalls && msg.toolCalls.length > 0 && (
+                    <div className="agent-tool-list">
+                      {msg.toolCalls.map((tc) => (
+                        <details key={tc.id} className="agent-tool-item">
+                          <summary>
+                            <span>{tc.title}</span>
+                            <span className={`agent-tool-status ${tc.status}`}>
+                              {toolStatusLabels[tc.status] ?? tc.status}
+                            </span>
+                          </summary>
+                          <div className="agent-tool-detail">
+                            <small>动作：{tc.actionId}</small>
+                            <pre>{JSON.stringify(tc.input, null, 2)}</pre>
+                            {tc.summary && <small>摘要：{tc.summary}</small>}
+                            {tc.output !== undefined && (
+                              <pre>
+                                {typeof tc.output === 'string'
+                                  ? tc.output
+                                  : JSON.stringify(tc.output, null, 2)}
+                              </pre>
+                            )}
+                            {tc.error && <small className="error-text">{tc.error}</small>}
+                          </div>
+                        </details>
+                      ))}
                     </div>
-                    {card.noteTarget &&
-                      (card.status === 'pending' ? (
-                        <label>
-                          保存到
-                          <Select
-                            style={{ width: '100%' }}
-                            showSearch
-                            optionFilterProp="label"
-                            aria-label="选择新笔记的知识空间和目录"
-                            disabled={submittingApprovals.has(card.token)}
-                            value={JSON.stringify(targets[card.token] ?? card.noteTarget)}
-                            options={noteOptions}
-                            onChange={(value) => {
-                              const chosen = noteOptions.find((o) => o.value === value);
-                              if (chosen)
-                                setTargets((prev) => ({ ...prev, [card.token]: chosen.target }));
-                            }}
-                          />
-                        </label>
-                      ) : (
-                        <div>
-                          保存到{' '}
-                          {spaces.find((s) => s.id === card.noteTarget?.spaceId)?.name ??
-                            '未绑定空间'}{' '}
-                          / {card.noteTarget.directory || '根目录'}
+                  )}
+
+                  {msg.approvals &&
+                    msg.approvals.length > 1 &&
+                    msg.approvals.some((c) => c.status === 'pending') && (
+                      <div className="agent-batch">
+                        <strong>批量审批 · {msg.approvals.length} 项</strong>
+                        <Button
+                          type="primary"
+                          size="small"
+                          disabled={msg.approvals.some(
+                            (c) =>
+                              c.status === 'pending' &&
+                              !unchecked[c.token] &&
+                              !!edits[c.token]?.error,
+                          )}
+                          onClick={async () => {
+                            for (const c of msg.approvals ?? [])
+                              if (c.status === 'pending')
+                                await handleApproval(c.token, !unchecked[c.token]);
+                          }}
+                        >
+                          确认所选
+                        </Button>
+                        <small>未勾选项将被拒绝</small>
+                      </div>
+                    )}
+                  {msg.approvals &&
+                    msg.approvals
+                      .map((c) =>
+                        c.status === 'pending' ? { ...c, ...edits[c.token]?.preview } : c,
+                      )
+                      .map((card) => (
+                        <div
+                          key={card.token}
+                          className={`agent-approval-card ${card.status !== 'pending' ? 'resolved' : ''}`}
+                          role="region"
+                          aria-label={`待确认操作 ${card.title}`}
+                        >
+                          {card.status === 'pending' && (msg.approvals?.length ?? 0) > 1 && (
+                            <label>
+                              <input
+                                type="checkbox"
+                                checked={!unchecked[card.token]}
+                                onChange={(e) =>
+                                  setUnchecked({ ...unchecked, [card.token]: !e.target.checked })
+                                }
+                              />
+                              选中此项
+                            </label>
+                          )}
+                          <strong>确认{card.title}</strong>
+                          {card.status === 'pending' && card.editable && (
+                            <ApprovalEditor
+                              card={card}
+                              change={(edit) =>
+                                setEdits((prev) => ({ ...prev, [card.token]: edit }))
+                              }
+                            />
+                          )}
+                          {card.editable && (
+                            <details>
+                              <summary>操作参数</summary>
+                              <pre>
+                                {JSON.stringify(edits[card.token]?.input ?? card.editable, null, 2)}
+                              </pre>
+                            </details>
+                          )}
+                          <div className="agent-approval-chain">
+                            调用链：{card.chain.join(' → ')}
+                          </div>
+                          <div>
+                            对象：{card.subject}
+                            {card.noteExtension ? '.' + card.noteExtension : ''}
+                          </div>
+                          {card.noteTarget &&
+                            (card.status === 'pending' ? (
+                              <label>
+                                保存到
+                                <Select
+                                  style={{ width: '100%' }}
+                                  showSearch
+                                  optionFilterProp="label"
+                                  aria-label="选择新笔记的知识空间和目录"
+                                  disabled={submittingApprovals.has(card.token)}
+                                  value={JSON.stringify(targets[card.token] ?? card.noteTarget)}
+                                  options={noteOptions}
+                                  onChange={(value) => {
+                                    const chosen = noteOptions.find((o) => o.value === value);
+                                    if (chosen)
+                                      setTargets((prev) => ({
+                                        ...prev,
+                                        [card.token]: chosen.target,
+                                      }));
+                                  }}
+                                />
+                              </label>
+                            ) : (
+                              <div>
+                                保存到{' '}
+                                {spaces.find((s) => s.id === card.noteTarget?.spaceId)?.name ??
+                                  '未绑定空间'}{' '}
+                                / {card.noteTarget.directory || '根目录'}
+                              </div>
+                            ))}
+                          {card.system && <div>所属系统：{card.system}</div>}
+                          {card.diffLines && card.diffLines.length > 0 ? (
+                            <div
+                              className="agent-diff-preview"
+                              role="region"
+                              aria-label="修订差异预览"
+                            >
+                              {card.diffLines.map((line, lineIdx) => (
+                                <div key={lineIdx} className={`agent-diff-line ${line.kind}`}>
+                                  <span className="agent-diff-sign" aria-hidden="true">
+                                    {line.kind === 'add' ? '+' : line.kind === 'del' ? '-' : ' '}
+                                  </span>
+                                  <span className="agent-diff-text">{line.text || ' '}</span>
+                                </div>
+                              ))}
+                            </div>
+                          ) : (
+                            <pre className="agent-approval-preview">{card.inputPreview}</pre>
+                          )}
+                          {card.status === 'pending' ? (
+                            <div className="agent-card-actions">
+                              <Button
+                                size="small"
+                                disabled={submittingApprovals.has(card.token)}
+                                onClick={() => void handleApproval(card.token, false)}
+                              >
+                                拒绝
+                              </Button>
+                              <Button
+                                size="small"
+                                type="primary"
+                                disabled={
+                                  submittingApprovals.has(card.token) || !!edits[card.token]?.error
+                                }
+                                icon={<CheckIcon size={14} />}
+                                onClick={() => void handleApproval(card.token, true)}
+                              >
+                                确认执行
+                              </Button>
+                            </div>
+                          ) : (
+                            <div className="agent-approval-resolved-bar">
+                              {card.ledgerUndo === 'available' && (
+                                <Button
+                                  size="small"
+                                  onClick={() =>
+                                    void window.desktop.agent
+                                      .undoLedger(activeSession.id, card.token)
+                                      .then(setActiveSession)
+                                      .catch((e) => setError(cleanIpcError(e)))
+                                  }
+                                >
+                                  撤销此次变更
+                                </Button>
+                              )}
+                              {card.ledgerUndo === 'undone' && <small>变更已撤销</small>}
+                              {card.status === 'approved' && card.error ? (
+                                <small className="error-text">执行失败：{card.error}</small>
+                              ) : (
+                                <small>
+                                  {card.status === 'approved'
+                                    ? card.undo?.status === 'undone'
+                                      ? '已确认执行 · 已撤销此次修订'
+                                      : '已确认执行'
+                                    : `已拒绝${card.error ? `：${card.error}` : ''}`}
+                                </small>
+                              )}
+                              {card.status === 'approved' &&
+                                !card.error &&
+                                card.undo?.status === 'available' && (
+                                  <Button
+                                    size="small"
+                                    disabled={submittingApprovals.has(card.token)}
+                                    icon={<ArrowCounterClockwiseIcon size={13} />}
+                                    onClick={async () => {
+                                      if (!activeSession) return;
+                                      setSubmittingApprovals((prev) =>
+                                        new Set(prev).add(card.token),
+                                      );
+                                      setError('');
+                                      try {
+                                        const updated =
+                                          await window.desktop.agent.undoDocumentPatch(
+                                            activeSession.id,
+                                            card.token,
+                                          );
+                                        setActiveSession(updated);
+                                      } catch (cause) {
+                                        setError(cleanIpcError(cause));
+                                      } finally {
+                                        setSubmittingApprovals((prev) => {
+                                          const next = new Set(prev);
+                                          next.delete(card.token);
+                                          return next;
+                                        });
+                                      }
+                                    }}
+                                  >
+                                    撤销此次修订
+                                  </Button>
+                                )}
+                            </div>
+                          )}
                         </div>
                       ))}
-                    {card.system && <div>所属系统：{card.system}</div>}
-                    {card.diffLines && card.diffLines.length > 0 ? (
-                      <div className="agent-diff-preview" role="region" aria-label="修订差异预览">
-                        {card.diffLines.map((line, lineIdx) => (
-                          <div key={lineIdx} className={`agent-diff-line ${line.kind}`}>
-                            <span className="agent-diff-sign" aria-hidden="true">
-                              {line.kind === 'add' ? '+' : line.kind === 'del' ? '-' : ' '}
-                            </span>
-                            <span className="agent-diff-text">{line.text || ' '}</span>
-                          </div>
-                        ))}
-                      </div>
-                    ) : (
-                      <pre className="agent-approval-preview">{card.inputPreview}</pre>
-                    )}
-                    {card.status === 'pending' ? (
-                      <div className="agent-card-actions">
-                        <Button
-                          size="small"
-                          disabled={submittingApprovals.has(card.token)}
-                          onClick={() => void handleApproval(card.token, false)}
-                        >
-                          拒绝
-                        </Button>
-                        <Button
-                          size="small"
-                          type="primary"
-                          disabled={submittingApprovals.has(card.token)}
-                          icon={<CheckIcon size={14} />}
-                          onClick={() => void handleApproval(card.token, true)}
-                        >
-                          确认执行
-                        </Button>
-                      </div>
-                    ) : (
-                      <div className="agent-approval-resolved-bar">
-                        {card.status === 'approved' && card.error ? (
-                          <small className="error-text">执行失败：{card.error}</small>
-                        ) : (
-                          <small>
-                            {card.status === 'approved'
-                              ? card.undo?.status === 'undone'
-                                ? '已确认执行 · 已撤销此次修订'
-                                : '已确认执行'
-                              : `已拒绝${card.error ? `：${card.error}` : ''}`}
-                          </small>
-                        )}
-                        {card.status === 'approved' &&
-                          !card.error &&
-                          card.undo?.status === 'available' && (
-                            <Button
-                              size="small"
-                              disabled={submittingApprovals.has(card.token)}
-                              icon={<ArrowCounterClockwiseIcon size={13} />}
-                              onClick={async () => {
-                                if (!activeSession) return;
-                                setSubmittingApprovals((prev) => new Set(prev).add(card.token));
-                                setError('');
-                                try {
-                                  const updated = await window.desktop.agent.undoDocumentPatch(
-                                    activeSession.id,
-                                    card.token,
-                                  );
-                                  setActiveSession(updated);
-                                } catch (cause) {
-                                  setError(cleanIpcError(cause));
-                                } finally {
-                                  setSubmittingApprovals((prev) => {
-                                    const next = new Set(prev);
-                                    next.delete(card.token);
-                                    return next;
+
+                  {msg.uiCards &&
+                    msg.uiCards.map((card) => (
+                      <div key={card.id} className="agent-ui-card">
+                        <strong>{card.title}</strong>
+                        {card.description && <small>{card.description}</small>}
+                        <div className="agent-card-actions">
+                          <Button
+                            size="small"
+                            type="primary"
+                            icon={<ArrowUpRightIcon size={14} />}
+                            onClick={async () => {
+                              try {
+                                const res = await window.desktop.agent.activateUiCard(
+                                  activeSession.id,
+                                  card.id,
+                                  live?.apply ? live.toolId : undefined,
+                                );
+                                if (res.reviewSystemId)
+                                  await onNavigate({
+                                    module: 'ledger',
+                                    objectId: res.reviewSystemId,
+                                    section: 'knowledge-import',
                                   });
-                                }
-                              }}
-                            >
-                              撤销此次修订
-                            </Button>
-                          )}
+                                if (res.apply) live?.apply?.(res.apply);
+                                if (window.innerWidth <= 960) onClose();
+                              } catch (cause) {
+                                setError(cleanIpcError(cause));
+                              }
+                            }}
+                          >
+                            {card.actionId === 'host.ledger.draft'
+                              ? '打开校对台'
+                              : live?.apply &&
+                                  card.destination.module === 'tools' &&
+                                  card.destination.objectId === live.toolId
+                                ? '应用到当前工具'
+                                : '打开界面'}
+                          </Button>
+                        </div>
                       </div>
-                    )}
-                  </div>
-                ))}
+                    ))}
 
-              {msg.uiCards &&
-                msg.uiCards.map((card) => (
-                  <div key={card.id} className="agent-ui-card">
-                    <strong>{card.title}</strong>
-                    {card.description && <small>{card.description}</small>}
-                    <div className="agent-card-actions">
-                      <Button
-                        size="small"
-                        type="primary"
-                        icon={<ArrowUpRightIcon size={14} />}
-                        onClick={async () => {
-                          try {
-                            await window.desktop.agent.activateUiCard(activeSession.id, card.id);
-                            if (window.innerWidth <= 960) onClose();
-                          } catch (cause) {
-                            setError(cleanIpcError(cause));
-                          }
-                        }}
-                      >
-                        打开界面
-                      </Button>
-                    </div>
-                  </div>
-                ))}
-
-              {(msg.content || msg.status === 'streaming') && (
-                <div className="agent-msg-bubble">
-                  {msg.content ? (
-                    <AgentMarkdown
-                      text={msg.content}
-                      citations={msg.citations ?? []}
-                      onOpenCitation={(cit, section) => void handleOpenCitation(cit, section)}
-                      onError={setError}
-                    />
-                  ) : (
-                    <span>正在思考…</span>
+                  {msg.timeline?.map((b, i) =>
+                    b.kind === 'ask' ? (
+                      <AskBlock key={b.card.id} card={b.card} open={() => setAskId(b.card.id)} />
+                    ) : b.kind === 'thinking' ? (
+                      <details key={i} className="agent-thought">
+                        <summary>思考过程</summary>
+                        <div style={{ whiteSpace: 'pre-wrap' }}>{b.text}</div>
+                      </details>
+                    ) : null,
                   )}
-                </div>
+                  {(msg.content || msg.status === 'streaming') && (
+                    <div className="agent-msg-bubble">
+                      {msg.content ? (
+                        <AgentMarkdown
+                          text={msg.content}
+                          citations={msg.citations ?? []}
+                          onOpenCitation={(cit, section) => void handleOpenCitation(cit, section)}
+                          onError={setError}
+                        />
+                      ) : (
+                        <span>正在思考…</span>
+                      )}
+                    </div>
+                  )}
+                </Fragment>
+              ))}
+              {!streaming && (
+                <Button
+                  type="text"
+                  size="small"
+                  onClick={() => {
+                    const origin = activeSession.messages
+                      .slice(0, index + 1)
+                      .reverse()
+                      .find((m) => m.role === 'user');
+                    if (origin)
+                      setRetry({
+                        id: origin.id,
+                        text: origin.content,
+                        sensitive: origin.attachments?.some((a) => a.sensitive),
+                        writes: activeSession.messages
+                          .slice(activeSession.messages.indexOf(origin))
+                          .some((m) =>
+                            m.approvals?.some((c) => c.status === 'approved' && !c.error),
+                          ),
+                      });
+                  }}
+                >
+                  {msg.role === 'user' ? '编辑重发' : '重试回复'}
+                </Button>
               )}
-
               {msg.role === 'assistant' && msg.citations && msg.citations.length > 0 && (
                 <AgentSourcesDrawer
                   citations={msg.citations}
@@ -1253,7 +1695,72 @@ export function AgentPanel({
         </div>
       )}
 
-      <footer className="agent-composer">
+      <footer
+        className="agent-composer"
+        onDragOver={(e) => e.preventDefault()}
+        onDrop={(e) => {
+          e.preventDefault();
+          void attach(e.dataTransfer.files);
+        }}
+      >
+        <input
+          hidden
+          type="file"
+          multiple
+          ref={filePicker}
+          aria-label="选择临时附件"
+          onChange={(e) => {
+            void attach(e.target.files);
+            e.target.value = '';
+          }}
+        />
+        {!!files.length && (
+          <div className="agent-files">
+            {files.map((f) => (
+              <div key={f.id}>
+                {f.url && <img src={f.url} alt={f.name} />}
+                <details>
+                  <summary>
+                    {f.name} · {Math.ceil(f.size / 1024)} KB
+                  </summary>
+                  {f.preview && <pre>{f.preview}</pre>}
+                </details>
+                <Button
+                  size="small"
+                  disabled={streaming}
+                  onClick={async () => {
+                    try {
+                      await window.desktop.agent.removeAttachment(activeSession!.id, f.id);
+                      if (f.url) URL.revokeObjectURL(f.url);
+                      setFiles((prev) => prev.filter((v) => v !== f));
+                      setAllowSensitive(false);
+                    } catch (e) {
+                      setError(cleanIpcError(e));
+                    }
+                  }}
+                >
+                  移除
+                </Button>
+              </div>
+            ))}
+            {sensitive && (
+              <div role="alert" className="error-text">
+                附件疑似含有敏感凭据。
+                {remote && (
+                  <label>
+                    <input
+                      type="checkbox"
+                      checked={allowSensitive}
+                      onChange={(e) => setAllowSensitive(e.target.checked)}
+                    />
+                    允许本次发送至云端
+                  </label>
+                )}
+              </div>
+            )}
+            {noVision && <div role="alert">当前模型不支持视觉，请切换模型或移除图片。</div>}
+          </div>
+        )}
         {showMountPicker && (
           <div className="agent-mount-picker" role="region" aria-label="选择挂载上下文">
             <div className="agent-mount-picker-head">
@@ -1341,6 +1848,13 @@ export function AgentPanel({
           </div>
         ) : (
           <>
+            {live && !mountedContexts.length && (
+              <Button size="small" onClick={() => setOmitTool(!omitTool)}>
+                {omitTool ? '附带工具背景 +' : '当前工具 · '}
+                {live.title}
+                {!omitTool && ' ×'}
+              </Button>
+            )}
             {visiblePageContext && attachContext && (
               <div className="agent-context-pill" role="status">
                 <span>
@@ -1374,7 +1888,29 @@ export function AgentPanel({
           </>
         )}
 
+        {!!commands.length && (
+          <div role="listbox" aria-label="快捷指令" className="agent-commands">
+            {commands.map((c, i) => (
+              <button
+                type="button"
+                key={c.trigger}
+                role="option"
+                aria-selected={cursor === i}
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => insertCommand(c)}
+              >
+                {c.trigger} · {c.name}
+              </button>
+            ))}
+          </div>
+        )}
         <Input.TextArea
+          onPaste={(e) => {
+            if (e.clipboardData.files.length) {
+              e.preventDefault();
+              void attach(e.clipboardData.files);
+            }
+          }}
           aria-label="输入给工作台 Agent 的消息"
           autoSize={{ minRows: 2, maxRows: 5 }}
           placeholder="询问知识库或台账，输入 @ 选择范围…"
@@ -1383,6 +1919,8 @@ export function AgentPanel({
           onChange={(e) => {
             const val = e.target.value;
             setInput(val);
+            setHideCommands(false);
+            setCursor(0);
             const atMatch = /(?:^|\s)@([^\s@]{0,24})$/.exec(val);
             if (atMatch) {
               if (!showMountPicker) refreshWorkspaceSnapshot();
@@ -1395,6 +1933,22 @@ export function AgentPanel({
             }
           }}
           onKeyDown={(e) => {
+            if (
+              commands.length &&
+              !e.nativeEvent.isComposing &&
+              ['ArrowDown', 'ArrowUp', 'Enter', 'Tab', 'Escape'].includes(e.key)
+            ) {
+              e.preventDefault();
+              e.stopPropagation();
+              if (e.key === 'Escape') setHideCommands(true);
+              else if (e.key === 'Tab' || e.key === 'Enter')
+                insertCommand(commands[cursor] ?? commands[0]);
+              else
+                setCursor(
+                  (cursor + (e.key === 'ArrowDown' ? 1 : -1) + commands.length) % commands.length,
+                );
+              return;
+            }
             if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
               e.preventDefault();
               void submitMessage(input.trim());
@@ -1403,6 +1957,9 @@ export function AgentPanel({
         />
         <div className="agent-composer-actions">
           <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+            <Button size="small" disabled={streaming} onClick={() => filePicker.current?.click()}>
+              附件
+            </Button>
             <Tooltip title="手动挂载系统、文档或任务（@）">
               <Button
                 size="small"
@@ -1449,7 +2006,12 @@ export function AgentPanel({
               <Button
                 size="small"
                 type="primary"
-                disabled={!input.trim() || !enabledProviders.length}
+                disabled={
+                  !input.trim() ||
+                  !enabledProviders.length ||
+                  noVision ||
+                  (sensitive && remote && !allowSensitive)
+                }
                 icon={<PaperPlaneTiltIcon size={14} />}
                 onClick={() => void submitMessage(input.trim())}
               >

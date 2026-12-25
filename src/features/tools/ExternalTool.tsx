@@ -1,3 +1,5 @@
+import { connectTool } from '../../live-tool';
+import { useAgentLauncher } from '../agent/AgentLauncher';
 import { useEffect, useRef, useState } from 'react';
 import type { InstalledTool, ToolTheme } from '../../marketplace-types';
 
@@ -34,6 +36,9 @@ function readTheme(): ToolTheme {
 }
 
 export function ExternalTool({ tool, ticket }: { tool: InstalledTool; ticket?: string }) {
+  const { launch } = useAgentLauncher();
+  const draft = useRef(launch);
+  draft.current = launch;
   const frame = useRef<HTMLIFrameElement>(null);
   const [error, setError] = useState(''),
     [ready, setReady] = useState(false);
@@ -43,6 +48,11 @@ export function ExternalTool({ tool, ticket }: { tool: InstalledTool; ticket?: s
       token = '',
       port: MessagePort | undefined,
       pending = 0;
+    const link = connectTool(
+      tool.id,
+      tool.name,
+      tool.sdkVersion === 2 ? (value) => port?.postMessage({ type: 'apply', value }) : undefined,
+    );
     const sync = () => port?.postMessage({ type: 'theme', value: readTheme() });
     const observer = new MutationObserver(sync);
     const timeout = setTimeout(() => {
@@ -72,7 +82,14 @@ export function ExternalTool({ tool, ticket }: { tool: InstalledTool; ticket?: s
         if (pending >= 32) return port?.postMessage({ id, error: '请求过多，请稍后再试。' });
         pending++;
         try {
-          const value = await sdk.call(token, data.method, data.args);
+          let value: unknown;
+          if (tool.sdkVersion === 2 && data.method === 'agent.publish') link.publish(data.args[0]);
+          else if (tool.sdkVersion === 2 && data.method === 'agent.draft') {
+            const prompt = data.args[0];
+            if (typeof prompt !== 'string' || !prompt.trim() || prompt.length > 2000)
+              throw Error('提问草稿无效。');
+            await draft.current({ prompt });
+          } else value = await sdk.call(token, data.method, data.args);
           if (active) port?.postMessage({ id, value });
         } catch (e) {
           if (active)
@@ -115,6 +132,7 @@ export function ExternalTool({ tool, ticket }: { tool: InstalledTool; ticket?: s
       });
     return () => {
       active = false;
+      link.close();
       clearTimeout(timeout);
       observer.disconnect();
       port?.close();

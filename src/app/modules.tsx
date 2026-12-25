@@ -1,3 +1,4 @@
+import type { FlushHandler } from '../types';
 import type { CreationContext, QuickAction } from './actions';
 import { HomePage } from '../features/home/HomePage';
 import { QuickAccess, QuickServer } from '../features/ledger/LedgerCaptureForm';
@@ -73,7 +74,7 @@ export type ModuleProps = {
   navigate: (route: Route) => Promise<void>;
   /** Publish once the current context is known; this also enables global creation. */
   setContext: (context: CreationContext) => void;
-  registerFlush: (save: () => Promise<void>) => () => void;
+  registerFlush: (save: FlushHandler) => () => void;
 };
 export type WorkbenchModule = {
   id: string;

@@ -27,10 +27,12 @@ export function ActionBridge({ route, navigate }: Props) {
     void window.desktop.actions.respond(token, approved, error).catch(() => {});
   };
   useEffect(() => {
+    let observer: MutationObserver | undefined;
     const unsubscribe = window.desktop.actions.onRequest((message) => {
       const { token } = message;
       if (message.kind === 'cancel') {
         if (active.current === token) {
+          observer?.disconnect();
           active.current = '';
           setPrompt(undefined);
         }
@@ -48,6 +50,21 @@ export function ActionBridge({ route, navigate }: Props) {
         return;
       }
       active.current = token;
+      if (message.kind === 'confirm' && message.mcp && document.querySelector(openDialogSelector)) {
+        observer?.disconnect();
+        observer = new MutationObserver(() => {
+          if (active.current !== token || document.querySelector(openDialogSelector)) return;
+          observer?.disconnect();
+          setPrompt(message);
+        });
+        observer.observe(document.body, {
+          subtree: true,
+          childList: true,
+          attributes: true,
+          attributeFilter: ['open', 'data-workbench-dialog'],
+        });
+        return;
+      }
       if (document.querySelector(openDialogSelector)) {
         answer(token, false, '请先完成当前弹窗中的操作。');
         return;
@@ -64,13 +81,14 @@ export function ActionBridge({ route, navigate }: Props) {
     });
     return () => {
       active.current = '';
+      observer?.disconnect();
       unsubscribe();
     };
   }, [navigate]);
   if (!prompt) return null;
   return (
     <Dialog
-      title={'确认' + prompt.title}
+      title={(prompt.mcp ? '来自本机 MCP 客户端 · ' : '') + '确认' + prompt.title}
       className="modal action-confirm"
       exclusive
       onClose={() => answer(prompt.token, false)}
@@ -98,7 +116,7 @@ export function ActionBridge({ route, navigate }: Props) {
       <div className="modal-actions">
         <Button onClick={() => answer(prompt.token, false)}>拒绝</Button>
         <Button type="primary" onClick={() => answer(prompt.token, true)}>
-          确认创建
+          {prompt.mcp ? '确认执行' : '确认创建'}
         </Button>
       </div>
     </Dialog>

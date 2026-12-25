@@ -41,7 +41,10 @@ import {
 } from '../../src/knowledge-types';
 import { validRelative } from '../knowledge/files';
 import { EnhancedParser } from '../knowledge/enhanced';
+import { LocalMcp, mcpAgent, type Device } from './mcp';
 export type AgentServiceDependencies = {
+  mcpDevice?: Device;
+  imports?: () => import('../ledger-import').LocalLedgerImports;
   raster?: (url: string, page: number, signal: AbortSignal) => Promise<Uint8Array>;
   onProgress?: (progress: import('../../src/knowledge-types').ParseProgress) => void;
   store: Store;
@@ -92,7 +95,10 @@ function validatePageContext(raw: unknown): AgentPageContext | null {
   return {
     kind: obj.kind as AgentPageContext['kind'],
     id,
-    title: obj.title.replace(/[\r\n\0]/g, ' ').trim().slice(0, 200),
+    title: obj.title
+      .replace(/[\r\n\0]/g, ' ')
+      .trim()
+      .slice(0, 200),
   };
 }
 
@@ -112,10 +118,17 @@ function validateMountedContexts(raw: unknown): AgentPageContext[] {
   return out;
 }
 
+import { Attachments } from './attachments';
+import { capabilitiesFor } from '../../src/agent-v2';
+import { gitInput } from './git';
+import { cleanContext } from '../../src/agent-v2';
+import { validateActionData } from '../marketplace/validation';
 export class AgentService implements Omit<AgentAPI, 'onEvent'> {
   readonly providers: ModelProviderStore;
   readonly policy: AgentPolicyStore;
   readonly localDb: AgentLocalDb;
+  private readonly mcp?: LocalMcp;
+  private attachments: Attachments;
   readonly index: KnowledgeIndex;
   readonly parser: EnhancedParser;
   readonly orchestrator: AgentOrchestrator;
@@ -141,6 +154,14 @@ export class AgentService implements Omit<AgentAPI, 'onEvent'> {
       notify: (p) => deps.onProgress?.(p),
       writable: this.guardConfigWrite,
     });
+    if (deps.mcpDevice)
+      this.mcp = new LocalMcp(
+        deps.broker,
+        deps.store.root,
+        deps.mcpDevice,
+        () => this.policy.get().mcp.write,
+      );
+    this.attachments = new Attachments(deps.store.directory);
     this.localDb = new AgentLocalDb(deps.store.directory);
     this.index = new KnowledgeIndex(
       deps.store,
@@ -170,8 +191,14 @@ export class AgentService implements Omit<AgentAPI, 'onEvent'> {
 
     // Wire decoupled hooks into ActionBroker, ActionUI, and HostActions
     deps.broker.setAgentHandlers({
-      agentPolicy: (agentId, permission) =>
-        this.policy.allows(agentId, permission, BUILTIN_TOOL_IDS),
+      prepareGit: (input) =>
+        gitInput(deps.store, this.policy.get(), input, this.orchestrator.activeScope?.locked),
+      agentPolicy: (agentId, permission, action) =>
+        (agentId !== mcpAgent ||
+          (!!this.mcp?.running &&
+            action?.mode === 'headless' &&
+            (action.effect === 'read' || this.policy.get().mcp.write))) &&
+        this.policy.allows(agentId, permission, BUILTIN_TOOL_IDS, action),
       confirmWrite: async (action, input, ctx) => {
         const actors = [...ctx.caller.parents, ctx.caller];
         const isChatAgent = actors.some((p) => p.kind === 'agent' && p.id === CHAT_AGENT_ID);
@@ -232,6 +259,9 @@ export class AgentService implements Omit<AgentAPI, 'onEvent'> {
     });
 
     deps.hostActions.setExtensions({
+      attachLedgerUndo: (undo) => this.orchestrator.attachLedgerUndo(undo),
+      imports: deps.imports,
+      spaces: () => this.policy.get().authorizedSpaces,
       noteTargets: () =>
         writableTargets(deps.store.knowledge.spaces.list(), this.policy.get().authorizedSpaces),
       isExcluded: (kind, id, systemId) =>
@@ -331,17 +361,26 @@ export class AgentService implements Omit<AgentAPI, 'onEvent'> {
     );
     register('agent-session-delete', (id) => this.deleteSession(id));
     register('agent-sessions-clear', () => this.clearSessions());
+    register('agent-mcp', (action, client) => this.mcpControl(action, client));
+    register('agent-attach', (id, name, bytes) => this.attach(id, name, bytes));
+    register('agent-attachment-remove', (id, key) => this.removeAttachment(id, key));
     register('agent-message-send', (input) => this.sendMessage(input));
     register('agent-turn-continue', (sessionId) => this.continueTurn(sessionId));
     register('agent-turn-stop', (sessionId) => this.stopTurn(sessionId));
-    register('agent-approval-respond', (token, approved, target) =>
-      this.respondApproval(token, approved, target),
+    register('agent-answer', (id, answers) => this.answerQuestions(id, answers));
+    register('agent-approval-preview', (token, edits) => this.previewApproval(token, edits));
+    register('agent-message-retry', (id, msg, text, keep, allow) =>
+      this.retryMessage(id, msg, text, keep, allow),
     );
+    register('agent-approval-respond', (token, approved, target, edits) =>
+      this.respondApproval(token, approved, target, edits),
+    );
+    register('agent-ledger-undo', (id, token) => this.undoLedger(id, token));
     register('agent-doc-patch-undo', (sessionId, token) =>
       this.undoDocumentPatch(sessionId, token),
     );
-    register('agent-ui-card-activate', (sessionId, cardId) =>
-      this.activateUiCard(sessionId, cardId),
+    register('agent-ui-card-activate', (sessionId, cardId, current) =>
+      this.activateUiCard(sessionId, cardId, current),
     );
   }
 
@@ -367,11 +406,13 @@ export class AgentService implements Omit<AgentAPI, 'onEvent'> {
 
   onVaultLocked() {
     this.abortAll('凭据已锁定，正在进行的模型请求已中止。');
+    this.emit({ kind: 'state-changed' });
   }
 
-  abortAll(reason = '操作已中止。') {
+  abortAll(reason = '操作已中止。', dispose = false) {
     this.parser.abortAll();
-    this.orchestrator.stop(undefined, reason);
+    this.mcp?.stop();
+    this.orchestrator.interrupt(reason, dispose);
     this.index.abort();
     for (const controller of this.activeTestControllers) controller.abort(new Error(reason));
     this.activeTestControllers.clear();
@@ -380,6 +421,8 @@ export class AgentService implements Omit<AgentAPI, 'onEvent'> {
   resetForGeneration() {
     this.abortAll('资料代次已切换，操作已中止。');
     this.index.resetGenerationState();
+    this.attachments.clear();
+    this.attachments = new Attachments(this.deps.store.directory);
     this.localDb.reopen(this.deps.store.directory);
     this.emit({ kind: 'state-changed' });
     this.emit({ kind: 'index-changed', status: this.index.status() });
@@ -387,13 +430,30 @@ export class AgentService implements Omit<AgentAPI, 'onEvent'> {
 
   dispose() {
     this.unsubscribeUiChanges();
-    this.abortAll('应用正在关闭。');
+    this.abortAll('应用正在关闭。', true);
     this.localDb.close();
   }
 
+  async mcpControl(
+    action: 'start' | 'stop' | 'rotate' | 'copy',
+    client?: import('../../src/agent-v2').McpClient,
+  ) {
+    this.guardConfigWrite();
+    if (!this.mcp) throw Error('本机加密存储不可用。');
+    if (action === 'stop') this.mcp.stop();
+    else {
+      if (!this.deps.vault.status().unlocked) throw Error('请先解锁工作台。');
+      if (action === 'start') await this.mcp.start(this.policy.get().mcp.port);
+      else if (action === 'rotate') this.mcp.rotate();
+      else if (action === 'copy' && client) await this.mcp.copy(client);
+      else throw Error('MCP 操作无效。');
+    }
+    this.emit({ kind: 'state-changed' });
+  }
   async state(): Promise<AgentState> {
     await this.index.ensureSchemaUpgraded().catch(() => {});
     return {
+      mcpRunning: this.mcp?.running ?? false,
       providers: this.providers.list(),
       settings: this.policy.get(),
       indexStatus: this.index.status(),
@@ -442,7 +502,10 @@ export class AgentService implements Omit<AgentAPI, 'onEvent'> {
 
   async updateSettings(patch: AgentSettingsPatch): Promise<AgentSettings> {
     this.guardConfigWrite();
+    const oldMcp = this.policy.get().mcp;
     const updated = this.policy.update(patch);
+    if (updated.mcp.port !== oldMcp.port) this.mcp?.stop();
+    else if (oldMcp.write && !updated.mcp.write) this.mcp?.cancel();
     if (
       patch.authorizedSpaces ||
       patch.excludedDocumentIds ||
@@ -575,7 +638,10 @@ export class AgentService implements Omit<AgentAPI, 'onEvent'> {
     title?: string;
   }): Promise<AgentSession> {
     this.guardConfigWrite();
-    if (input !== undefined && (typeof input !== 'object' || input === null || Array.isArray(input)))
+    if (
+      input !== undefined &&
+      (typeof input !== 'object' || input === null || Array.isArray(input))
+    )
       throw new Error('会话参数无效。');
     if (input?.title !== undefined && (typeof input.title !== 'string' || input.title.length > 200))
       throw new Error('会话标题无效。');
@@ -639,15 +705,34 @@ export class AgentService implements Omit<AgentAPI, 'onEvent'> {
     this.guardConfigWrite();
     const sessionId = requireId(id, '对话会话标识');
     if (this.orchestrator.runningSessionId === sessionId) this.orchestrator.stop(sessionId);
+    this.orchestrator.refs.clear(sessionId);
     this.localDb.deleteSession(sessionId);
+    this.attachments.clear(sessionId);
   }
 
   async clearSessions(): Promise<void> {
     this.guardConfigWrite();
     this.orchestrator.stop();
+    this.orchestrator.refs.clear();
     this.localDb.clearSessions();
+    this.attachments.clear();
   }
 
+  private helper() {
+    const helper = this.policy.get().helper;
+    if (helper)
+      try {
+        const { provider, apiKey } = this.providers.resolveCredentials(helper.providerId);
+        if (
+          provider.enabled &&
+          provider.models.includes(helper.model) &&
+          (!isRemoteEndpointUrl(provider.baseUrl) || provider.cloudConsentAt)
+        )
+          return { provider, apiKey, model: helper.model };
+      } catch {
+        /* A removed or locked provider must never block chat. */
+      }
+  }
   private resolveSessionProvider(session: AgentSession) {
     const settings = this.policy.get();
     const providerId = session.providerId ?? settings.defaultProviderId;
@@ -759,7 +844,22 @@ export class AgentService implements Omit<AgentAPI, 'onEvent'> {
     };
   }
 
+  async attach(id: string, name: string, bytes: Uint8Array) {
+    this.guardConfigWrite();
+    this.localDb.getSession(id);
+    return this.attachments.add(id, name, bytes);
+  }
+  async removeAttachment(sessionId: string, id: string) {
+    this.guardConfigWrite();
+    const session = this.localDb.getSession(sessionId);
+    if (session.messages.some((m) => m.attachments?.some((a) => a.id === id)))
+      throw Error('已发送的附件随会话删除。');
+    this.attachments.remove(sessionId, id);
+  }
   async sendMessage(input: {
+    attachmentIds?: string[];
+    allowSensitive?: boolean;
+    toolContext?: import('../../src/agent-v2').ToolContext;
     sessionId: string;
     content: string;
     pageContext?: AgentPageContext | null;
@@ -770,7 +870,11 @@ export class AgentService implements Omit<AgentAPI, 'onEvent'> {
     if (!input || typeof input !== 'object' || Array.isArray(input))
       throw new Error('发送消息参数无效。');
     const sessionId = requireId(input.sessionId, '对话会话标识');
-    if (typeof input.content !== 'string' || !input.content.trim() || input.content.length > 200_000)
+    if (
+      typeof input.content !== 'string' ||
+      !input.content.trim() ||
+      input.content.length > 200_000
+    )
       throw new Error('请输入 1 至 200000 字的消息内容。');
     const pageContext = validatePageContext(input.pageContext);
     const mountedContexts = validateMountedContexts(input.mountedContexts);
@@ -780,12 +884,28 @@ export class AgentService implements Omit<AgentAPI, 'onEvent'> {
     return this.orchestrator.runTurn({
       sessionId: session.id,
       userContent: input.content,
+      files: this.attachments.load(
+        sessionId,
+        input.attachmentIds,
+        capabilitiesFor(model, provider.capabilities).vision,
+        isRemoteEndpointUrl(provider.baseUrl),
+        input.allowSensitive,
+      ),
+      toolContext:
+        input.toolContext && !scopeLocked
+          ? {
+              toolId: requireId(input.toolContext.toolId, '工具'),
+              title: String(input.toolContext.title).slice(0, 120),
+              data: cleanContext(input.toolContext.data),
+            }
+          : undefined,
       pageContext,
       mountedContexts,
       scopeLocked,
       provider,
       apiKey,
       model,
+      helper: this.helper(),
       indexMode: this.index.status().mode,
     });
   }
@@ -799,6 +919,7 @@ export class AgentService implements Omit<AgentAPI, 'onEvent'> {
       provider,
       apiKey,
       model,
+      helper: this.helper(),
       indexMode: this.index.status().mode,
       continueExisting: true,
     });
@@ -808,9 +929,70 @@ export class AgentService implements Omit<AgentAPI, 'onEvent'> {
     this.orchestrator.stop(requireId(sessionId, '对话会话标识'));
   }
 
-  async respondApproval(token: string, approved: boolean, target?: NoteTarget): Promise<void> {
+  async answerQuestions(id: string, answers: string[][] | null) {
+    this.guardConfigWrite();
+    this.orchestrator.answerQuestions(id, answers);
+  }
+  previewApproval(token: string, edits: Record<string, unknown>) {
+    return this.orchestrator.previewApproval(token, edits);
+  }
+  async retryMessage(
+    id: string,
+    msgId: string,
+    content: string,
+    keepWrites: boolean,
+    allowSensitive = false,
+  ) {
+    this.guardConfigWrite();
+    if (
+      this.orchestrator.runningSessionId ||
+      typeof content !== 'string' ||
+      !content.trim() ||
+      content.length > 100000
+    )
+      throw Error('请等待本轮结束并填写有效消息。');
+    const session = this.localDb.getSession(id);
+    const { model, provider } = this.resolveSessionProvider(session);
+    const index = session.messages.findIndex((m) => m.id === msgId && m.role === 'user');
+    if (index < 0) throw Error('原消息已失效。');
+    if (
+      keepWrites !== true &&
+      session.messages
+        .slice(index)
+        .some((m) => m.approvals?.some((c) => c.status === 'approved' && !c.error))
+    )
+      throw Error('请确认保留已写入工作台的改动。');
+    const original = session.messages[index];
+    if (original.scopeLocked && original.mountedContexts?.some((c) => this.isContextExcluded(c)))
+      throw Error('原作用域已变化，请新建消息。');
+    const attachmentIds = original.attachments?.map((a) => a.id);
+    this.attachments.load(
+      id,
+      attachmentIds,
+      capabilitiesFor(model, provider.capabilities).vision,
+      isRemoteEndpointUrl(provider.baseUrl),
+      allowSensitive,
+    );
+    this.orchestrator.refs.clear(id);
+    this.localDb.truncate(id, msgId);
+    return this.sendMessage({
+      sessionId: id,
+      content,
+      attachmentIds,
+      allowSensitive,
+      pageContext: original.pageContext,
+      mountedContexts: original.mountedContexts,
+      scopeLocked: original.scopeLocked,
+    });
+  }
+  async respondApproval(
+    token: string,
+    approved: boolean,
+    target?: NoteTarget,
+    edits?: Record<string, unknown>,
+  ): Promise<void> {
     if (typeof approved !== 'boolean') throw new Error('审批结果无效。');
-    this.orchestrator.respondApproval(requireId(token, '审批令牌'), approved, target);
+    await this.orchestrator.respondApproval(requireId(token, '审批令牌'), approved, target, edits);
   }
 
   async undoDocumentPatch(sessionId: string, token: string): Promise<AgentSession> {
@@ -906,7 +1088,17 @@ export class AgentService implements Omit<AgentAPI, 'onEvent'> {
     return this.localDb.getSession(cleanSessionId);
   }
 
-  async activateUiCard(sessionId: string, cardId: string): Promise<{ opened: boolean }> {
+  async undoLedger(sessionId: string, token: string) {
+    this.guardConfigWrite();
+    await this.deps.flushRenderer?.();
+    this.guardConfigWrite();
+    return this.orchestrator.undoLedger(sessionId, token);
+  }
+  async activateUiCard(
+    sessionId: string,
+    cardId: string,
+    current?: string,
+  ): Promise<{ opened: boolean; reviewSystemId?: string; apply?: Record<string, unknown> }> {
     const cleanSessionId = requireId(sessionId, '对话会话标识');
     const cleanCardId = requireId(cardId, '卡片标识');
     const session = this.localDb.getSession(cleanSessionId);
@@ -922,6 +1114,33 @@ export class AgentService implements Omit<AgentAPI, 'onEvent'> {
     }
     if (!targetCard) throw new Error('界面操作卡片不存在或已失效。');
     const { actionId, destination } = targetCard;
+    const desc = this.deps.broker
+      .list(this.deps.broker.agentCaller(CHAT_AGENT_ID))
+      .find((d) => d.id === actionId && d.mode === 'ui');
+    if (!desc) throw Error('该界面动作未获授权或已失效。');
+    if (actionId === 'host.ledger.draft') {
+      const imports = this.deps.imports?.();
+      const job = imports?.snapshot().job;
+      if (
+        !imports?.pending ||
+        !job ||
+        job.id !== destination.launchTicket ||
+        job.systemId !== destination.objectId ||
+        this.policy.isSystemExcluded(job.systemId)
+      )
+        throw Error('导入草稿已失效或目标系统不可访问。请重新发起导入。');
+      return { opened: false, reviewSystemId: job.systemId };
+    }
+    if (
+      current &&
+      destination.module === 'tools' &&
+      destination.objectId === current &&
+      desc.providerId === current
+    ) {
+      const apply = destination.toolLaunch ?? {};
+      validateActionData(apply, desc.inputSchema);
+      return { opened: false, apply };
+    }
     if (actionId === 'host.ui.navigate') {
       const res = await this.deps.broker.invoke(hostCaller, 'host.ui.navigate', {
         module: destination.module,
@@ -929,11 +1148,7 @@ export class AgentService implements Omit<AgentAPI, 'onEvent'> {
       });
       return res as { opened: boolean };
     }
-    const res = await this.deps.broker.invoke(
-      hostCaller,
-      actionId,
-      destination.toolLaunch ?? {},
-    );
+    const res = await this.deps.broker.invoke(hostCaller, actionId, destination.toolLaunch ?? {});
     return res as { opened: boolean };
   }
 }

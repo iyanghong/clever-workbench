@@ -31,6 +31,7 @@ import { backupProtection } from './backup-crypto';
 import { SystemExports } from './system-export';
 import { ExportFiles, exportBasename } from './export-files';
 import { Tools } from './tools';
+import { selectZipDirectory } from './agent/git';
 import { ToolMarketplace } from './marketplace/manager';
 import { guardToolFrames, toolScheme } from './marketplace/sandbox';
 import { UpdateCoordinator } from './update';
@@ -41,9 +42,8 @@ import { launchUpdateHelper, resolveUpdateTarget } from './update-launcher';
 import { UpdateJournal, UpdateHealth } from './update-recovery';
 import { exportScheme, renderExportDocument } from './export-native';
 import { GuidanceDevice, readBundledGuidance } from './guidance';
-import { AnalysisModelSettings, verifyAnalysisModel } from './analysis-model-settings';
-import { prepareOllamaInstaller } from './ollama-installer';
-import { validLocalModel } from '../src/ledger-import-types';
+import { textExtensions } from '../src/knowledge-types';
+import { LegacyImportModel } from './legacy-import-model';
 import { LocalLedgerImports } from './ledger-import';
 import { AgentService } from './agent/service';
 
@@ -126,7 +126,7 @@ const updateReadChannels = new Set([
 ]);
 const backupSelections = new Map<string, { filename: string; expires: number }>();
 const pendingFlush = new Map<string, { resolve: () => void; reject: (e: Error) => void }>();
-function flushRenderer() {
+function flushRenderer(reason?: 'automatic-backup') {
   return new Promise<void>((resolve, reject) => {
     if (!window || window.isDestroyed()) return resolve();
     const id = randomUUID();
@@ -145,7 +145,7 @@ function flushRenderer() {
         reject(e);
       },
     });
-    window.webContents.send('flush', id);
+    window.webContents.send('flush', id, reason);
   });
 }
 function secureHandler(channel: string, handler: (...args: any[]) => any) {
@@ -275,7 +275,7 @@ async function checkAutomaticBackup(flush: boolean) {
   checkingAutomatic = true;
   const generation = store.generation;
   try {
-    if (flush) await flushRenderer();
+    if (flush) await flushRenderer('automatic-backup');
     if (
       closePending ||
       restoring ||
@@ -309,10 +309,9 @@ function requestWindowClose() {
       closeStep = 'agentIndexIdle';
       agentService?.abortAll('窗口正在关闭。');
       await agentService?.index.whenIdle();
-      if (tools.busy || marketplace.busy)
-        throw new Error('工具任务尚未完成，请等待完成后再退出。');
+      if (tools.busy || marketplace.busy) throw new Error('工具任务尚未完成，请等待完成后再退出。');
       if (localImports?.busy)
-        throw new Error('本地模型任务尚未完成，请等待或在“文件导入”中取消后再退出。');
+        throw new Error('智能导入仍在处理，请等待或取消后再退出。');
       if (restoring || rotatingProtection)
         throw new Error('资料保护操作正在进行，请完成后再关闭窗口。');
       closeStep = 'backupsIdle1';
@@ -324,14 +323,13 @@ function requestWindowClose() {
       closeStep = 'backupsIdle2';
       await backups.whenIdle();
       if (localImports?.pending)
-        throw new Error('文件导入尚未确认，请在台账的“文件导入”中完成或放弃本次内容。');
+        throw new Error('智能导入尚未确认，请在校对台完成或放弃本次内容。');
       vault?.lock();
       closeStep = 'clipboardClear';
       await secretClipboard?.clearOwned();
       closeStep = 'exportFilesIdle';
       await exportFiles.whenIdle();
-      if (tools.busy || marketplace.busy)
-        throw new Error('工具任务尚未完成，请等待完成后再退出。');
+      if (tools.busy || marketplace.busy) throw new Error('工具任务尚未完成，请等待完成后再退出。');
       closeStep = 'toolsDispose';
       localImports?.dispose();
       await tools.dispose();
@@ -512,11 +510,22 @@ app
       return tools.get(id).command(command);
     });
     secureHandler('tool-path', async (kind) => {
-      if (!['file', 'directory', 'output'].includes(kind)) throw new Error('路径选择类型无效。');
+      if (kind === 'clear-zip') {
+        selectZipDirectory();
+        return null;
+      }
+      if (!['file', 'directory', 'output', 'zip-source'].includes(kind))
+        throw new Error('路径选择类型无效。');
       const selected = await dialog.showOpenDialog(window!, {
-        title: kind === 'output' ? '选择输出位置' : '选择工具输入',
+        title:
+          kind === 'output'
+            ? '选择输出位置'
+            : kind === 'zip-source'
+              ? '选择 ZIP 源目录（已授权内置工具时允许 Agent 预览 Git）'
+              : '选择工具输入',
         properties: kind === 'file' ? ['openFile'] : ['openDirectory', 'createDirectory'],
       });
+      if (kind === 'zip-source' && !selected.canceled) selectZipDirectory(selected.filePaths[0]);
       return selected.canceled ? null : (selected.filePaths[0] ?? null);
     });
     secureHandler('tool-save-path', async (rawOptions) => {
@@ -747,7 +756,10 @@ app
         if (!status.unlocked) void secretClipboard?.clearOwned();
         if (!status.unlocked) localImports?.onVaultLocked();
         if (!status.unlocked) marketplace?.sources.cancelPrivate();
-        if (!status.unlocked) agentService?.onVaultLocked();
+        if (!status.unlocked) {
+          marketplace?.runner.reset();
+          agentService?.onVaultLocked();
+        }
         window?.webContents.send('vault-status', status);
       },
       {
@@ -782,8 +794,27 @@ app
       secureHandler,
     );
     const guidanceDir = path.join(__dirname, 'guidance');
+    const raster = rasterBridge(secureHandler, store, () => window!);
+    const sendFetch: typeof fetch = (url, options) => net.fetch(url as string, options);
     agentService = new AgentService({
-      raster: rasterBridge(secureHandler, store, () => window!),
+      imports: () => localImports!,
+      mcpDevice: {
+        bridge: app.isPackaged
+          ? path.join(process.resourcesPath, 'cwb-mcp-stdio.mjs')
+          : path.join(app.getAppPath(), 'scripts', 'cwb-mcp-stdio.mjs'),
+        encrypt: (s) => {
+          if (
+            !safeStorage.isEncryptionAvailable() ||
+            (process.platform === 'linux' &&
+              safeStorage.getSelectedStorageBackend() === 'basic_text')
+          )
+            throw Error('请先启用系统安全存储。');
+          return safeStorage.encryptString(s);
+        },
+        decrypt: (b) => safeStorage.decryptString(b),
+        copy: (read) => secretClipboard.copyPrepared(() => ({ value: read(), sensitive: true })),
+      },
+      raster,
       onProgress: (progress) =>
         window?.webContents.send('knowledge-progress', store.generation, progress),
       store,
@@ -794,7 +825,7 @@ app
       hostActions: marketplace.hostActions,
       flushRenderer,
       getGuidance: () => readBundledGuidance(guidanceDir).catch(() => null),
-      sendFetch: (url, options) => net.fetch(url as string, options),
+      sendFetch,
       onEvent: (event) => {
         if (window && !window.isDestroyed()) window.webContents.send('agent-event', event);
       },
@@ -808,111 +839,87 @@ app
     agentService.registerIpc(secureHandler);
     exportFiles = new ExportFiles(store, renderExportDocument);
     systemExports = new SystemExports(store, vault, exportFiles);
-    const modelSettings = new AnalysisModelSettings(
-      path.join(app.getPath('userData'), 'analysis-models.json'),
-      safeStorage,
-      (url, options) => net.fetch(url as string, options),
-    );
     localImports = new LocalLedgerImports(
       store,
       vault,
       path.join(__dirname, 'ledger-import-worker.cjs'),
-      path.join(app.getPath('userData'), 'local-models'),
+      { sendFetch, raster, providers: agentService.providers, policy: agentService.policy },
       () => window?.webContents.send('local-ledger-import-changed'),
-      modelSettings,
     );
-    void localImports.runtime.detect();
-    let configuringModel = false;
     const importWrite = () => {
-      if (configuringModel) throw new Error('请等待当前模型配置操作完成。');
       writable();
       if (closePending) throw new Error('窗口正在关闭，请稍后重试。');
     };
-    async function configureModel<T>(operation: (guard: () => void) => Promise<T>) {
+    const legacyImport = new LegacyImportModel(
+      app.getPath('userData'),
+      agentService.providers,
+      (b) => safeStorage.decryptString(b),
+    );
+    secureHandler('local-ledger-legacy-info', () => legacyImport.status());
+    secureHandler('local-ledger-legacy-handle', (action, token) => {
       importWrite();
-      if (localImports!.busy) throw new Error('已有文件分析或模型下载正在进行。');
-      const generation = store.generation;
-      configuringModel = true;
-      try {
-        return await operation(() => writable(generation));
-      } finally {
-        configuringModel = false;
-      }
-    }
-    secureHandler('analysis-model-settings', () => modelSettings.state());
-    secureHandler('analysis-model-install', () =>
-      configureModel(async (guard) => {
-        try {
-          const filename = await prepareOllamaInstaller(
-            (url, options) => net.fetch(url as string, options),
-            app.getPath('temp'),
-            guard,
-            (progress) => localImports!.runtime.installerProgress(progress),
-          );
-          const error = await shell.openPath(filename);
-          if (error) throw new Error('无法打开已校验的官方安装包。');
-        } finally {
-          localImports!.runtime.installerProgress(undefined);
-        }
-      }),
-    );
-    secureHandler('analysis-model-detect', () => localImports!.runtime.detect());
-    secureHandler('analysis-model-select', (model) =>
-      configureModel(async (guard) => {
-        if (!validLocalModel(model)) throw new Error('本机模型标签无效。');
-        const runtime = localImports!.runtime;
-        await runtime.start('analysis');
-        const installed = runtime.snapshot().models.find((m) => m.name === model);
-        if (!installed?.digest) throw new Error('请先下载本机模型。');
-        await verifyAnalysisModel(runtime, model, AbortSignal.timeout(180000));
-        guard();
-        return modelSettings.select(model, installed.digest);
-      }),
-    );
-    secureHandler('analysis-service-test', (draft, stage) =>
-      configureModel((guard) => modelSettings.test(draft, stage, guard)),
-    );
-    secureHandler('analysis-service-save', (draft) =>
-      configureModel(async () => modelSettings.save(draft)),
-    );
-    secureHandler('analysis-service-remove', () =>
-      configureModel(async () => modelSettings.remove()),
-    );
-    secureHandler('analysis-remote-file', (permission) => {
-      importWrite();
-      return localImports!.analyzeRemote(permission);
+      if (backups.busy) throw Error('请等待备份或恢复完成。');
+      return legacyImport.apply(action, token);
     });
     secureHandler('local-ledger-state', () => localImports!.snapshot());
     secureHandler('local-ledger-sources', (id, ids) => localImports!.sources(id, ids));
-    secureHandler('local-ollama-start', async () => {
+    secureHandler('local-ledger-prepare', (input) => {
       importWrite();
-      if (localImports!.busy) throw new Error('请等待当前本地模型任务完成或取消。');
-      const generation = store.generation;
-      await localImports!.runtime.start();
-      writable(generation);
-      return localImports!.snapshot();
+      return localImports!.prepare(input);
     });
-    secureHandler('local-ollama-download', (model) => {
+    secureHandler('local-ledger-plan', (input) => {
       importWrite();
-      if (localImports!.busy) throw new Error('请先等待当前任务完成或取消。');
-      localImports!.runtime.download(model);
-      return localImports!.snapshot();
+      return localImports!.plan(input);
     });
-    secureHandler('local-ollama-cancel', () => {
+    secureHandler('local-ledger-refine', (input) => {
       importWrite();
-      localImports!.runtime.cancelDownload();
-      return localImports!.snapshot();
+      return localImports!.refine(input);
+    });
+    secureHandler('local-ledger-undo', (id, token) => {
+      importWrite();
+      return localImports!.undo(id, token);
+    });
+    secureHandler('local-ledger-stop', (id) => {
+      importWrite();
+      localImports!.stopRefinement(id);
+    });
+    secureHandler('local-ledger-recover', (id) => {
+      importWrite();
+      return localImports!.recover(id);
     });
     secureHandler('local-ledger-choose', async (input) => {
       importWrite();
       const generation = store.generation;
       const result = await dialog.showOpenDialog(window!, {
         title: '选择要分析的台账资料',
-        properties: ['openFile'],
-        filters: [{ name: 'Excel、Word 或 CSV', extensions: ['xlsx', 'docx', 'csv'] }],
+        properties: ['openFile', 'multiSelections'],
+        filters: [
+          {
+            name: '台账资料',
+            extensions: [
+              'xlsx',
+              'docx',
+              'csv',
+              'pdf',
+              'pptx',
+              'md',
+              'markdown',
+              'png',
+              'jpg',
+              'jpeg',
+              'webp',
+              'gif',
+              'svg',
+              'env',
+              'cfg',
+              'tsv',
+              ...textExtensions,
+            ],
+          },
+        ],
       });
       writable(generation);
-      return result.canceled ? null : localImports!.choose(result.filePaths[0], input);
+      return result.canceled ? null : localImports!.prepare(input, result.filePaths);
     });
     secureHandler('local-ledger-analyze', (input) => {
       importWrite();
@@ -960,20 +967,20 @@ app
           filename,
         )
       ) {
-        return net
-          .fetch(pathToFileURL(path.join(__dirname, 'pdf-assets', filename)).href)
-          .then(
-            (result) =>
-              new Response(result.body, {
-                status: result.status,
-                headers: {
-                  'Access-Control-Allow-Origin': '*',
-                  'Content-Type': 'application/octet-stream',
-                  'X-Content-Type-Options': 'nosniff',
-                },
-              }),
-          );
+        return net.fetch(pathToFileURL(path.join(__dirname, 'pdf-assets', filename)).href).then(
+          (result) =>
+            new Response(result.body, {
+              status: result.status,
+              headers: {
+                'Access-Control-Allow-Origin': '*',
+                'Content-Type': 'application/octet-stream',
+                'X-Content-Type-Options': 'nosniff',
+              },
+            }),
+        );
       }
+      if (url.hostname === 'preview' && url.pathname.startsWith('/import/'))
+        return localImports!.gate.rasterResource(url.href);
       if (url.hostname === 'knowledge' || url.hostname === 'preview')
         return knowledgeResource(store, url);
       if (url.hostname !== 'image' || !assetName.test(filename))
@@ -1210,8 +1217,7 @@ app
         throw new Error('请先等待工具任务完成，再恢复工作台备份。');
       if (localImports?.busy || localImports?.pending)
         throw new Error('请先完成或取消本地文件导入，再恢复工作台备份。');
-      if (agentService?.busy)
-        throw new Error('请先停止正在进行的 Agent 对话，再恢复工作台备份。');
+      if (agentService?.busy) throw new Error('请先停止正在进行的 Agent 对话，再恢复工作台备份。');
       text(token);
       await flushRenderer();
       writable();
@@ -1224,6 +1230,7 @@ app
         agentService?.abortAll('正在恢复工作台备份。');
         await agentService?.index.whenIdle();
         const result = await backups.restore(token);
+        selectZipDirectory();
         marketplace.reset();
         agentService?.resetForGeneration();
         localImports?.clear();
@@ -1314,7 +1321,11 @@ app
           submenu: [
             { label: '新增任务', accelerator: 'CmdOrCtrl+N', click: () => send('new') },
             { label: '搜索任务', accelerator: 'CmdOrCtrl+K', click: () => send('search') },
-            { label: '切换工作台 Agent', accelerator: 'CmdOrCtrl+Shift+A', click: () => send('agent') },
+            {
+              label: '切换工作台 Agent',
+              accelerator: 'CmdOrCtrl+Shift+A',
+              click: () => send('agent'),
+            },
             { type: 'separator' },
             { role: 'close' },
           ],

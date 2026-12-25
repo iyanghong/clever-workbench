@@ -1,14 +1,18 @@
 {
   "schemaVersion": 1,
-  "sdkVersion": 1,
+  "sdkVersion": 2,
   "id": "jwt-codec",
   "name": "编解码与 JWT 解析",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "author": "Clever Workbench",
   "description": "离线查看 JWT 声明和过期时间，转换 Base64、URL 与 Unicode 文本。",
   "icon": "BracketsCurlyIcon",
-  "tags": ["编解码", "JWT", "文本"],
-  "minAppVersion": "0.1.38",
+  "tags": [
+    "编解码",
+    "JWT",
+    "文本"
+  ],
+  "minAppVersion": "0.1.53",
   "entry": "dist/index.html",
   "actionsEntry": "dist/actions.js",
   "permissions": [
@@ -29,15 +33,28 @@
         "type": "object",
         "properties": {
           "token": {
-            "type": "string"
+            "type": "string",
+            "description": "仅使用脱敏样例 JWT",
+            "default": "",
+            "examples": [
+              "example"
+            ]
           }
         },
-        "required": ["token"],
+        "required": [
+          "token"
+        ],
         "additionalProperties": false
       },
       "outputSchema": {
         "type": "object"
-      }
+      },
+      "tags": [
+        "编解码",
+        "JWT",
+        "文本"
+      ],
+      "agentHint": "仅解码 Header 与 Payload 并判断过期时间，不验证签名。 仅在本机计算。"
     },
     {
       "name": "base64",
@@ -49,21 +66,46 @@
         "type": "object",
         "properties": {
           "input": {
-            "type": "string"
+            "type": "string",
+            "description": "原始输入",
+            "default": "",
+            "examples": [
+              "example"
+            ]
           },
           "decode": {
-            "type": "boolean"
+            "type": "boolean",
+            "description": "解码已有内容",
+            "default": false,
+            "examples": [
+              false,
+              true
+            ]
           },
           "urlSafe": {
-            "type": "boolean"
+            "type": "boolean",
+            "description": "使用 URL 安全格式",
+            "default": false,
+            "examples": [
+              false,
+              true
+            ]
           }
         },
-        "required": ["input"],
+        "required": [
+          "input"
+        ],
         "additionalProperties": false
       },
       "outputSchema": {
         "type": "string"
-      }
+      },
+      "tags": [
+        "编解码",
+        "JWT",
+        "文本"
+      ],
+      "agentHint": "转换 UTF-8 文本，可选择 URL 安全字符集。 仅在本机计算。"
     },
     {
       "name": "url",
@@ -75,18 +117,37 @@
         "type": "object",
         "properties": {
           "input": {
-            "type": "string"
+            "type": "string",
+            "description": "原始输入",
+            "default": "",
+            "examples": [
+              "example"
+            ]
           },
           "decode": {
-            "type": "boolean"
+            "type": "boolean",
+            "description": "解码已有内容",
+            "default": false,
+            "examples": [
+              false,
+              true
+            ]
           }
         },
-        "required": ["input"],
+        "required": [
+          "input"
+        ],
         "additionalProperties": false
       },
       "outputSchema": {
         "type": "string"
-      }
+      },
+      "tags": [
+        "编解码",
+        "JWT",
+        "文本"
+      ],
+      "agentHint": "转换单段 URL 参数。 仅在本机计算。"
     },
     {
       "name": "open",
@@ -98,11 +159,27 @@
         "type": "object",
         "properties": {
           "input": {
-            "type": "string"
+            "type": "string",
+            "description": "原始输入",
+            "default": "",
+            "examples": [
+              "example"
+            ]
           },
           "mode": {
             "type": "string",
-            "enum": ["jwt", "base64", "base64url", "url", "unicode"]
+            "enum": [
+              "jwt",
+              "base64",
+              "base64url",
+              "url",
+              "unicode"
+            ],
+            "description": "编解码方式",
+            "default": "jwt",
+            "examples": [
+              "jwt"
+            ]
           }
         },
         "required": [],
@@ -110,7 +187,13 @@
       },
       "outputSchema": {
         "type": "object"
-      }
+      },
+      "tags": [
+        "编解码",
+        "JWT",
+        "文本"
+      ],
+      "agentHint": "用户需要继续编辑时预填，等待确认。"
     }
   ]
 }

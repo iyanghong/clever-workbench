@@ -77,7 +77,35 @@ export type ImportSource = {
   text: string;
   hidden?: 'password' | 'unsupported';
 };
+export type LedgerImportInput = {
+  systemId: string;
+  kind: LedgerImportKind | 'all';
+  text?: string;
+  documentIds?: string[];
+};
+export type ImportDraft = {
+  candidates: ImportCandidate[];
+  newEnvironments: NewImportEnvironment[];
+};
+export type ImportCorrection = ImportDraft & {
+  id: string;
+  command: string;
+  revision: number;
+  selection?: ImportAnalysis;
+};
 export type LedgerImportState = {
+  revision?: number;
+  environments?: NewImportEnvironment[];
+  conversation?: { role: 'user' | 'assistant'; content: string }[];
+  undoToken?: string;
+  refining?: boolean;
+  providerId?: string;
+  model?: string;
+
+  origins?: { label: string; documentId?: string; pages: number }[];
+  lockedRefs?: string[];
+  lockVersion?: number;
+
   id: string;
   systemId: string;
   kind: LedgerImportKind | 'all';
@@ -94,64 +122,45 @@ export type LedgerImportState = {
   created: number;
   updated?: number;
 };
-export const localImportModels = ['qwen3:4b', 'qwen3:8b'] as const;
-export type LocalImportModel = string;
-export function validLocalModel(value: unknown): value is string {
-  return (
-    typeof value === 'string' &&
-    value.length <= 120 &&
-    /^(?:[a-z0-9][a-z0-9_-]*\/)?[a-z0-9][a-z0-9._-]*:[a-z0-9][a-z0-9._-]*$/i.test(value) &&
-    !/(?:-|:)cloud(?:$|[-.])/i.test(value)
-  );
-}
-export type RemoteServiceDraft = { name: string; endpoint: string; model: string; apiKey?: string };
-export type ModelSettings = {
-  warning?: string;
-  localModel: string;
-  verified: Record<string, string>;
-  service: null | {
-    name: string;
-    endpoint: string;
-    model: string;
-    revision: string;
-    hasKey: boolean;
-  };
+export type ImportSelection = { id: string; providerId: string; model: string };
+export type ImportPlan = {
+  token: string;
+  riskToken?: string;
+  remote: boolean;
+  parser?: string;
+  count: number;
+  detail: boolean;
+  needsKey: boolean;
 };
-export type RemoteFilePermission = { fileId: string; serviceRevision: string; allow: true };
-
-export type OllamaState = {
-  installer?: { phase: 'download' | 'verify'; received: number; total: number };
-  phase: 'missing' | 'stopped' | 'starting' | 'ready' | 'downloading' | 'failed';
-  version: string | null;
-  models: { name: LocalImportModel; size: number; digest?: string }[];
-  download: { model: LocalImportModel; completed: number; total: number; message: string } | null;
-  error: string | null;
-};
-export type LocalLedgerImportSnapshot = { runtime: OllamaState; job: LedgerImportState | null };
+export type ImportAnalysis = ImportSelection & { consent?: string; riskConsent?: string };
+export type LocalLedgerImportSnapshot = { job: LedgerImportState | null };
+export type NewImportEnvironment = { tempId: string; name: string };
 export type LedgerImportCommit = {
+  newEnvironments?: NewImportEnvironment[];
+  linkDocumentIds?: string[];
+  operationDocumentId?: string | null;
+
   id: string;
   candidates: ImportCandidate[];
   passwordEdits: Record<string, string>;
 };
+export type LegacyImportInfo = {
+  service?: { name: string; baseUrl: string; model: string; token: string };
+  directory?: string;
+};
 export interface LocalLedgerImportAPI {
+  legacyInfo(): Promise<LegacyImportInfo>;
+  handleLegacy(action: 'migrate' | 'ignore', token: string): Promise<LegacyImportInfo>;
   state(): Promise<LocalLedgerImportSnapshot>;
   sources(id: string, sourceIds: string[]): Promise<ImportSource[]>;
-  settings(): Promise<ModelSettings>;
-  installOllama(): Promise<void>;
-  detectOllama(): Promise<OllamaState>;
-  selectModel(model: string): Promise<ModelSettings>;
-  testService(draft: RemoteServiceDraft, stage: 'connect' | 'extract'): Promise<void>;
-  saveService(draft: RemoteServiceDraft): Promise<ModelSettings>;
-  removeService(): Promise<ModelSettings>;
-  analyzeRemote(permission: RemoteFilePermission): Promise<LocalLedgerImportSnapshot>;
-  startOllama(): Promise<LocalLedgerImportSnapshot>;
-  downloadModel(model: LocalImportModel): Promise<LocalLedgerImportSnapshot>;
-  cancelDownload(): Promise<LocalLedgerImportSnapshot>;
-  chooseFile(input: {
-    systemId: string;
-    kind: LedgerImportKind | 'all';
-  }): Promise<LocalLedgerImportSnapshot | null>;
-  analyze(input: { id: string; model: LocalImportModel }): Promise<LocalLedgerImportSnapshot>;
+  prepare(input: LedgerImportInput): Promise<LocalLedgerImportSnapshot>;
+  chooseFile(input: LedgerImportInput): Promise<LocalLedgerImportSnapshot | null>;
+  plan(input: ImportSelection): Promise<ImportPlan>;
+  analyze(input: ImportAnalysis): Promise<LocalLedgerImportSnapshot>;
+  refine(input: ImportCorrection): Promise<LocalLedgerImportSnapshot>;
+  undo(id: string, token: string): Promise<LocalLedgerImportSnapshot>;
+  stopRefinement(id: string): Promise<void>;
+  recover(id: string): Promise<LocalLedgerImportSnapshot>;
   cancel(id: string): Promise<LocalLedgerImportSnapshot>;
   discard(id: string): Promise<void>;
   commit(input: LedgerImportCommit): Promise<import('./types').MutationResult>;
@@ -172,3 +181,10 @@ export type ImportAdvice = {
   fields: string[];
   evidence: string;
 };
+
+export function importAccounts(row: ImportCandidate) {
+  if (!row.selected) return [];
+  if (row.update)
+    return row.accounts.filter((a) => row.update!.fields.includes('addAccount:' + a.id));
+  return row.kind === 'account' ? [row] : row.accounts;
+}

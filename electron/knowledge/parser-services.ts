@@ -146,7 +146,7 @@ export async function checkParser(send: typeof fetch, config: Resolved, signal: 
 export function pagePart(number: number, text: string): ParsedSection {
   return { locator: { type: 'page', anchor: String(number), label: '第 ' + number + ' 页' }, text };
 }
-function serviceContent(record: Json, kind: Resolved['kind'], doc: FileAnchor) {
+function serviceContent(record: Json, kind: Resolved['kind'], doc: Pick<FileAnchor,"mediaKind"|"mimeType"|"extension">) {
   const markdown = string(record.md_content);
   let blocks: Json[] = [];
   if (kind === 'mineru') {
@@ -198,7 +198,7 @@ function serviceContent(record: Json, kind: Resolved['kind'], doc: FileAnchor) {
 export async function serviceFile(
   send: typeof fetch,
   config: Resolved,
-  doc: FileAnchor,
+  doc: Pick<FileAnchor,"mediaKind"|"mimeType"|"extension">,
   bytes: Uint8Array,
   signal: AbortSignal,
 ) {

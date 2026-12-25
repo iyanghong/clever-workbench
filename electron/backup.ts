@@ -1,4 +1,5 @@
 import { knowledgeCounts, validateKnowledge } from './knowledge/validation';
+import { migrateProtocol } from './agent/portable';
 import { migrateKnowledge } from './knowledge/schema';
 import { migrateLedgerDetails, validateDocumentRefs } from './ledger-details';
 import { WorkspaceLedger } from './ledger-workspace';
@@ -620,6 +621,7 @@ async function validateDatabase(
       migrateTools(db);
       migrateAgent(db);
       migrateKnowledge(db);
+      migrateProtocol(db);
       db.exec(`PRAGMA user_version=${schemaVersion}`);
     }
     // Older archives predate local folders. Require the counts only for a

@@ -274,7 +274,9 @@ test('Word address lists keep each row, section, original address and matching p
   const parsed = await parseLedgerFile(filename1);
   const { extractLedgerCandidates } = await import('../electron/ledger-import-model');
   const runtime = {
-    chat: async (...args: Parameters<import('../electron/local-ollama').LocalOllama['chat']>) => {
+    chat: async (
+      ...args: Parameters<import('../electron/ledger-import-model').ImportModel['chat']>
+    ) => {
       const body = JSON.parse(args[1][1].content);
       expect(JSON.stringify(body)).not.toContain('fake-secret-');
       if (body.rows) {

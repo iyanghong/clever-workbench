@@ -64,6 +64,13 @@ export class ActionRegistry {
 }
 
 export interface ActionContext {
+  review?: {
+    input: ActionInput;
+    preview: (edits: ActionInput) => Promise<import('./action-ui').ConfirmDetails>;
+    edits?: ActionInput;
+    target?: import('../../src/knowledge-types').NoteTarget;
+  };
+  intercept?: (details: import('./action-ui').ConfirmDetails) => void | Promise<void>;
   // Created in the main process. No caller identity, depth or permissions come from an input payload.
   caller: Caller;
   signal: AbortSignal;
@@ -84,8 +91,13 @@ type Dependencies = {
   open: ExecuteAction;
   external: ExecuteAction;
   host?: ExecuteAction;
-  agentPolicy?: (agent: string, permission: string) => boolean;
-  confirmWrite?: (action: ActionDescriptor, input: ActionInput, ctx: ActionContext) => Promise<void>;
+  prepareGit?: (input: ActionInput) => ActionInput;
+  agentPolicy?: (agent: string, permission: string, action?: ActionDescriptor) => boolean;
+  confirmWrite?: (
+    action: ActionDescriptor,
+    input: ActionInput,
+    ctx: ActionContext,
+  ) => Promise<void>;
   headlessTimeoutMs?: number;
 };
 export function computeBuiltin(action: ActionDescriptor, input: ActionInput) {
@@ -98,13 +110,15 @@ export class ActionBroker {
   private active = new Set<Active>();
   constructor(private options: Dependencies) {}
   setAgentHandlers(handlers: {
-    agentPolicy?: (agent: string, permission: string) => boolean;
+    prepareGit?: (input: ActionInput) => ActionInput;
+    agentPolicy?: (agent: string, permission: string, action?: ActionDescriptor) => boolean;
     confirmWrite?: (
       action: ActionDescriptor,
       input: ActionInput,
       ctx: ActionContext,
     ) => Promise<void>;
   }) {
+    this.options.prepareGit = handlers.prepareGit;
     if (handlers.agentPolicy !== undefined) this.options.agentPolicy = handlers.agentPolicy;
     if (handlers.confirmWrite !== undefined) this.options.confirmWrite = handlers.confirmWrite;
   }
@@ -141,7 +155,12 @@ export class ActionBroker {
     const chain = [...caller.parents, caller];
     const hasAgent = chain.some((actor) => actor.kind === 'agent');
     const actors = action.provider === 'host' || hasAgent ? chain : [caller];
-    return actors.every((actor) => this.allows(actor, action.requiredPermission));
+    if (action.providerId === 'zip-text' && caller.kind !== 'agent') return false;
+    return actors.every((actor) =>
+      actor.kind === 'agent'
+        ? this.options.agentPolicy?.(actor.id, action.requiredPermission, action) === true
+        : this.allows(actor, action.requiredPermission),
+    );
   }
   requireCapability(caller: Caller, permission: string) {
     if (![...caller.parents, caller].every((actor) => this.allows(actor, permission)))
@@ -201,6 +220,7 @@ export class ActionBroker {
       effective.throwIfAborted();
       guard(expected);
       this.checkCaller(next);
+      if (!this.authorized(caller, action)) throw Error('调用链动作权限已变更。');
     };
     const needsTimeout = action.mode === 'headless' && action.provider !== 'host';
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -264,7 +284,9 @@ export class ActionBroker {
       }
       // Start the 10-second headless execution timeout only after human approval resolves.
       armTimer();
-      const result = await execute(action, input, ctx);
+      const params = action.providerId === 'zip-text' ? this.options.prepareGit?.(input) : input;
+      if (!params) throw Error('未授权的 Git 目录。');
+      const result = await execute(action, params, ctx);
       check();
       validateActionData(result, action.outputSchema, '动作结果');
       return result;

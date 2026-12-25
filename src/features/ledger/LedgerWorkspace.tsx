@@ -846,7 +846,7 @@ export function LedgerWorkspace({ route, navigate, registerFlush, setContext }: 
                 data-file-import-trigger
                 onClick={() => void transition(() => setCapture('file-import'))}
               >
-                文件导入
+                智能导入
               </Button>
               <GuidanceButton
                 placement="ledger-import"

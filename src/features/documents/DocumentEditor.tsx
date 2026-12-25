@@ -610,15 +610,17 @@ export function DocumentEditor({
                 {source ? '查看表格' : editable ? '编辑 CSV' : '查看源码'}
               </Button>
             )}
-            {['docx', 'xlsx', 'csv'].includes(document.extension!) && (
-              <Button
-                size="small"
-                onClick={() => void extract(form.value.systemId)}
-                disabled={busy}
-              >
-                提取台账
-              </Button>
-            )}
+            {document.spaceId &&
+              !document.missingAt &&
+              !['other', 'legacy-office'].includes(document.mediaKind!) && (
+                <Button
+                  size="small"
+                  onClick={() => void extract(form.value.systemId)}
+                  disabled={busy}
+                >
+                  提取台账
+                </Button>
+              )}
             {!['text', 'other'].includes(document.mediaKind!) && (
               <Button type="text" size="small" onClick={() => void command('open')}>
                 用本机应用打开
@@ -777,7 +779,7 @@ export function DocumentEditor({
             </label>
             <p>
               {snapshot.systems.length
-                ? '继续后可在台账中选择分析方式，逐项校对再保存。'
+                ? '继续后选择模型服务，在校对台确认后保存。'
                 : '请先在技术台账添加一个系统。'}
             </p>
           </div>

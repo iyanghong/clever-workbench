@@ -16,6 +16,7 @@ import {
 } from '../../src/agent-types';
 import type { Store } from '../store';
 import type { Vault } from '../vault';
+import { portable } from './portable';
 import { defaultAgentSettings, validateAgentPreferences } from './migration';
 import { validateProviderUrl, type ModelProviderStore } from './providers';
 
@@ -134,6 +135,7 @@ export class AgentPolicyStore {
         ? stored.maxSteps
         : defaultAgentSettings.maxSteps;
     return {
+      ...portable(stored),
       defaultProviderId:
         typeof stored.defaultProviderId === 'string' && stored.defaultProviderId
           ? stored.defaultProviderId
@@ -248,6 +250,7 @@ export class AgentPolicyStore {
     }
     const next: AgentSettings = {
       ...cur,
+      ...portable(patch, cur),
       defaultProviderId,
       defaultModel,
       maxSteps,
@@ -580,9 +583,17 @@ export class AgentPolicyStore {
 
   pruneExternalTool(toolId: string): void {
     const cur = this.get();
-    if (!cur.allowedExternalTools.includes(toolId)) return;
+    const actionGrants = Object.fromEntries(
+      Object.entries(cur.actionGrants).filter(([id]) => !id.startsWith('tool.' + toolId + '.')),
+    );
+    if (
+      !cur.allowedExternalTools.includes(toolId) &&
+      Object.keys(actionGrants).length === Object.keys(cur.actionGrants).length
+    )
+      return;
     this.write({
       ...cur,
+      actionGrants,
       allowedExternalTools: cur.allowedExternalTools.filter((id) => id !== toolId),
     });
   }
@@ -591,6 +602,10 @@ export class AgentPolicyStore {
     const cur = this.get();
     let changed = false;
     const next = { ...cur, embedding: { ...cur.embedding } };
+    if (next.helper?.providerId === providerId) {
+      next.helper = null;
+      changed = true;
+    }
     if (next.defaultProviderId === providerId) {
       next.defaultProviderId = null;
       next.defaultModel = '';
@@ -800,7 +815,12 @@ export class AgentPolicyStore {
     else this.agentOverrides.delete(agentId);
   }
 
-  allows(agentId: string, permission: string, builtinToolIds: Set<string>): boolean {
+  allows(
+    agentId: string,
+    permission: string,
+    builtinToolIds: Set<string>,
+    action?: import('../../src/marketplace-types').ActionDescriptor,
+  ): boolean {
     const base = this.get();
     const override = this.agentOverrides.get(agentId);
     const capabilities: AgentCapabilities = {
@@ -817,6 +837,7 @@ export class AgentPolicyStore {
       return capabilities.documentsRead && capabilities.ledgerDetailRead;
     if (permission === 'host:ledger:read' || permission === 'host:ledger:detail')
       return capabilities.ledgerDetailRead;
+    if (permission === 'host:ledger:write') return capabilities.ledgerWrite;
     if (permission === 'host:tasks:read') return capabilities.tasksRead;
     if (permission === 'host:guidance:read') return capabilities.guidanceRead;
     if (permission === 'host:search:read' || permission === 'host:knowledge:read')
@@ -841,8 +862,21 @@ export class AgentPolicyStore {
     if (permission.startsWith('tool:')) {
       const parts = permission.split(':');
       const toolId = parts[1];
-      if (!toolId || toolId === 'zip-text') return false;
+      if (!toolId) return false;
+      if (toolId === 'zip-text')
+        return (
+          capabilities.builtinTools &&
+          !!action &&
+          action.effect === 'read' &&
+          ['git-branches', 'git-commits', 'git-preview'].includes(action.name)
+        );
       if (builtinToolIds.has(toolId)) return capabilities.builtinTools;
+      if (
+        !override?.allowedExternalTools &&
+        action &&
+        Object.keys(base.actionGrants).some((id) => id.startsWith('tool.' + toolId + '.'))
+      )
+        return base.actionGrants[action.id] === action.effect;
       return allowedExternalTools.includes(toolId);
     }
 

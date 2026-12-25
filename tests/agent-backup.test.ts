@@ -61,6 +61,14 @@ function createDevice() {
     broker,
     ui,
     hostActions,
+    mcpDevice: {
+      encrypt: () => randomBytes(64),
+      decrypt: () => {
+        throw Error('未绑定');
+      },
+      bridge: '',
+      copy: async () => {},
+    },
     getGuidance: async () => null,
     sendFetch: async () =>
       new Response(JSON.stringify({ data: [{ index: 0, embedding: [1, 0, 0, 0] }] }), {
@@ -78,6 +86,17 @@ function createDevice() {
   return { dir, store, vault, backups, agent };
 }
 
+test.each([16, 17])('历史 v%i 加密备份恢复为 v18 且本机服务默认关闭', async (version) => {
+  const dst = createDevice();
+  const file = path.resolve('tests/fixtures/backups/agent-v' + version + '.cwb');
+  const preview = await dst.backups.inspect(file, 'kb-migration-fixture-only');
+  await dst.backups.restore(preview.token);
+  dst.agent.resetForGeneration();
+  expect(dst.store.snapshot().systems.map((s) => s.name)).toContain('版本迁移验证' + version);
+  expect(dst.store.db.prepare('pragma user_version').get()?.user_version).toBe(18);
+  expect((await dst.agent.state()).mcpRunning).toBe(false);
+});
+
 test.each(['system', 'password'] as const)(
   '%s 模式下完整加密备份迁移模型服务、Vault 加密 API Key 与 Agent 授权策略，且会话与知识索引不进备份并按代次隔离',
   async (mode) => {
@@ -92,13 +111,23 @@ test.each(['system', 'password'] as const)(
       baseUrl: 'https://anthropic.example.invalid',
       models: ['claude-sonnet-4-5'],
       defaultModel: 'claude-sonnet-4-5',
+      capabilities: {
+        'claude-sonnet-4-5': { vision: true, cache: true, effort: 'high', thinking: true },
+      },
       apiKey: 'sk-ant-portable-key-777',
       confirmCloudConsent: true,
     });
+    const v2 = {
+      helper: { providerId: provider.id, model: 'claude-sonnet-4-5' },
+      commands: [{ trigger: '/check', name: '复核', template: '核对输出' }],
+      mcp: { port: 48871, write: true },
+      actionGrants: { 'tool.jwt-codec.base64': 'read' as const },
+    };
     await src.agent.updateSettings({
+      ...v2,
       allowedExternalTools: ['jwt-codec'],
       maxSteps: 8,
-      capabilities: { hostEdit: false },
+      capabilities: { hostEdit: false, ledgerWrite: false },
       preferences: {
         guidelines: '先给结论与风险提醒',
         conventions: [
@@ -125,8 +154,14 @@ test.each(['system', 'password'] as const)(
       confirmCloudConsent: true,
     });
 
+    await src.agent.mcpControl('rotate');
+    expect(fs.existsSync(path.join(src.dir, 'mcp-device.bin'))).toBe(true);
     // Create local chat session & knowledge index in source generation
     const session = await src.agent.createSession({ title: '源设备私密对话' });
+    await src.agent.attach(session.id, 'local.log', Buffer.from('do not back up'));
+    expect(fs.existsSync(path.join(src.store.directory, 'agent-attachments', session.id))).toBe(
+      true,
+    );
     src.agent.localDb.appendMessage({
       sessionId: session.id,
       role: 'user',
@@ -164,6 +199,12 @@ test.each(['system', 'password'] as const)(
     });
     expect(restoredState.settings.allowedExternalTools).toEqual(['jwt-codec']);
     expect(restoredState.settings.excludedSystemIds).toEqual([sysId]);
+    expect(restoredState.mcpRunning).toBe(false);
+    expect(restoredState.settings).toMatchObject(v2);
+    expect(restoredState.settings.capabilities.ledgerWrite).toBe(false);
+    expect(restoredState.providers[0].capabilities).toEqual(provider.capabilities);
+    expect(fs.existsSync(path.join(dst.dir, 'mcp-device.bin'))).toBe(false);
+    expect(fs.existsSync(path.join(dst.store.directory, 'agent-attachments'))).toBe(false);
     expect(restoredState.settings.maxSteps).toBe(8);
     expect(restoredState.settings.capabilities.hostEdit).toBe(false);
     expect(restoredState.settings.preferences).toMatchObject({
@@ -193,7 +234,7 @@ test.each(['system', 'password'] as const)(
   },
 );
 
-test('历史 v13/v14 与 v15 备份恢复时平滑迁移至 v17 并初始化默认保守 Agent 策略', async () => {
+test('历史 v13/v14 与 v15 备份恢复时平滑迁移至 v18 并初始化默认保守 Agent 策略', async () => {
   const target = createDevice();
   const info = await target.backups.inspect(
     'tests/fixtures/marketplace/baseline-v13.cwb',
@@ -201,7 +242,7 @@ test('历史 v13/v14 与 v15 备份恢复时平滑迁移至 v17 并初始化默�
   );
   await target.backups.restore(info.token);
   target.agent.resetForGeneration();
-  expect(target.store.db.prepare('PRAGMA user_version').get()?.user_version).toBe(17);
+  expect(target.store.db.prepare('PRAGMA user_version').get()?.user_version).toBe(18);
   const state = await target.agent.state();
   expect(state.providers).toEqual([]);
   expect(state.settings.allowedExternalTools).toEqual([]);
@@ -211,7 +252,7 @@ test('历史 v13/v14 与 v15 备份恢复时平滑迁移至 v17 并初始化默�
   expect(state.settings.capabilities.hostEdit).toBe(true);
   expect(state.settings.preferences).toEqual({ guidelines: '', conventions: [] });
 
-  // Also verify v15 database migrates smoothly to v17 preserving existing settings
+  // Also verify v15 database migrates smoothly to v18 preserving existing settings
   const v15Src = createDevice();
   await v15Src.vault.configureBackup('v15-bkp-pass');
   await v15Src.agent.updateSettings({ maxSteps: 9 });
@@ -223,7 +264,7 @@ test('历史 v13/v14 与 v15 备份恢复时平滑迁移至 v17 并初始化默�
   const v15Preview = await dstV15.backups.inspect(v15Archive, 'v15-bkp-pass');
   await dstV15.backups.restore(v15Preview.token);
   dstV15.agent.resetForGeneration();
-  expect(dstV15.store.db.prepare('PRAGMA user_version').get()?.user_version).toBe(17);
+  expect(dstV15.store.db.prepare('PRAGMA user_version').get()?.user_version).toBe(18);
   const dstState = await dstV15.agent.state();
   expect(dstState.settings.maxSteps).toBe(9);
   expect(dstState.settings.reranker.enabled).toBe(false);
@@ -332,6 +373,14 @@ test('备份预检拦截 model_provider_secrets 与 agent_secrets 密文篡改�
     broker: guardedBroker,
     ui: guardedUi,
     hostActions: guardedHost,
+    mcpDevice: {
+      encrypt: () => randomBytes(64),
+      decrypt: () => {
+        throw Error('未绑定');
+      },
+      bridge: '',
+      copy: async () => {},
+    },
     getGuidance: async () => null,
     guardConfigWrite: () => {
       if (busy) throw new Error('正在执行备份或更新，请稍后再试。');
@@ -392,7 +441,7 @@ test('备份预检拦截 model_provider_secrets 与 agent_secrets 密文篡改�
   expect(afterLock.messages[1].status).toBe('stopped');
 });
 
-test('v17 换机只迁移知识空间业务数据与受保护配置，重绑原目录恢复标签、文档引用和授权', async () => {
+test('v18 换机只迁移知识空间业务数据与受保护配置，重绑原目录恢复标签、文档引用和授权', async () => {
   const src = createDevice(),
     dst = createDevice();
   const password = 'portable-test-pass';
@@ -523,7 +572,7 @@ test.each([14, 15, 16] as const)(
     const info = await dst.backups.inspect(out, password);
     await dst.backups.restore(info.token);
     dst.agent.resetForGeneration();
-    expect(dst.store.db.prepare('PRAGMA user_version').get()?.user_version).toBe(17);
+    expect(dst.store.db.prepare('PRAGMA user_version').get()?.user_version).toBe(18);
     expect(dst.store.snapshot().knowledgeSpaces).toEqual([]);
     expect(dst.store.document(id)).toMatchObject({ spaceId: null, markdown });
     const target = path.join(dst.dir, '迁出');
@@ -565,7 +614,7 @@ test.each([14, 15])('恢复真实 v%i 加密备份后迁出笔记、原图和服
   expect(sha256(image)).toBe(hash);
 });
 
-test('v17 加密备份要求知识清单，并拒绝越界路径、额外正文或伪装成审核提示的原文', async () => {
+test('v18 加密备份要求知识清单，并拒绝越界路径、额外正文或伪装成审核提示的原文', async () => {
   const src = createDevice(),
     dst = createDevice();
   const password = 'local-knowledge-check-fixture';

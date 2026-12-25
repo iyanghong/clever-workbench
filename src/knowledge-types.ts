@@ -105,7 +105,7 @@ export type KnowledgeAPI = {
   onChanged(listener: () => void): () => void;
   details(id: string): Promise<PreviewInfo>;
   sheet(id: string, name: string, offset: number, limit: number, query: string): Promise<SheetPage>;
-  ledger(id: string, systemId: string): Promise<void>;
+  ledger(id: string | string[], systemId: string): Promise<void>;
   search(query: string): Promise<KnowledgeSearchMatch[]>;
 };
 

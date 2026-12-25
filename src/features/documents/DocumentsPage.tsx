@@ -25,6 +25,7 @@ import { useSaveGroup } from '../../shared/useSaveGroup';
 import { GuidanceButton } from '../guidance/Guidance';
 import { KnowledgeTree, parentOf, documentTags } from './KnowledgeTree';
 import { DocumentEditor } from './DocumentEditor';
+import { Dialog } from '../../shared/Dialog';
 import { KnowledgeDialog, type LibraryDialog } from './KnowledgeDialogs';
 import './knowledge.css';
 
@@ -64,6 +65,11 @@ export function DocumentsPage({ route, navigate, registerFlush, setContext }: Mo
         (!route.project || route.project === 'all' || route.project === row.projectId) &&
         (!query.trim() || (resultsFor === query && matches?.has(row.id))),
     ) ?? [];
+  const [batch, setBatch] = useState<string[]>();
+  const [destination, setDestination] = useState<string>();
+  const eligible = rows.filter(
+    (r) => r.spaceId && !r.missingAt && !['other', 'legacy-office'].includes(r.mediaKind ?? ''),
+  );
   function show(next: DocumentRecord | null) {
     setDoc(next);
     setSerial((v) => v + 1);
@@ -242,6 +248,76 @@ export function DocumentsPage({ route, navigate, registerFlush, setContext }: Mo
   const back = () => void act(() => show(null));
   return (
     <main className="main documents-page knowledge-page" aria-busy={busy || !snapshot}>
+      {batch && snapshot && (
+        <Dialog
+          title="多选提取台账"
+          description="最多选择 20 份文档，合并到同一系统。请先在知识库放行敏感待审文件并授权 Agent 读取。"
+          error={error}
+          closeDisabled={busy}
+          onClose={() => setBatch(undefined)}
+        >
+          <div className="kb-fields">
+            <label>
+              知识文档
+              <Select
+                mode="multiple"
+                aria-label="待提取文档"
+                showSearch
+                optionFilterProp="label"
+                placeholder="按相对路径查找"
+                maxCount={20}
+                value={batch}
+                options={eligible.map((r) => ({
+                  label: r.relativePath || r.title,
+                  value: r.id,
+                  disabled: r.sensitivityStatus === 'pending-review',
+                }))}
+                onChange={(ids) => {
+                  setBatch(ids);
+                  const owners = new Set(
+                    eligible.filter((d) => ids.includes(d.id)).map((d) => d.systemId),
+                  );
+                  setDestination(owners.size === 1 ? ([...owners][0] ?? undefined) : undefined);
+                }}
+              />
+            </label>
+            <label>
+              导入到系统
+              <Select
+                aria-label="导入到系统"
+                value={destination}
+                onChange={setDestination}
+                placeholder="选择已有系统"
+                options={snapshot.systems.map((s) => ({ value: s.id, label: s.name }))}
+              />
+            </label>
+          </div>
+          <div className="modal-actions">
+            <Button disabled={busy} onClick={() => setBatch(undefined)}>
+              取消
+            </Button>
+            <Button
+              type="primary"
+              loading={busy}
+              disabled={!destination || !batch.length}
+              onClick={() =>
+                void act(async () => {
+                  if (!destination) return;
+                  await window.desktop.knowledge.ledger(batch, destination);
+                  setBatch(undefined);
+                  await navigate({
+                    module: 'ledger',
+                    objectId: destination,
+                    section: 'knowledge-import',
+                  });
+                })
+              }
+            >
+              继续导入
+            </Button>
+          </div>
+        </Dialog>
+      )}
       <header className="window-toolbar">
         <div className="breadcrumb">
           {doc && (
@@ -455,6 +531,19 @@ export function DocumentsPage({ route, navigate, registerFlush, setContext }: Mo
           <div className="kb-inline kb-index-title">
             <span title={directory}>{query ? '搜索结果' : directory || '目录'}</span>
             <span className="spacer" />
+            {space && (
+              <Button
+                size="small"
+                disabled={busy || !eligible.length}
+                onClick={() => {
+                  setBatch([]);
+                  setDestination(undefined);
+                  setError('');
+                }}
+              >
+                多选提取台账
+              </Button>
+            )}
             <Button
               type="text"
               title="新建子目录"

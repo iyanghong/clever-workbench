@@ -4,6 +4,7 @@ import {
   sameEnvironment,
   reviewMatches,
 } from './ledger-import-matches';
+import { environmentsOverlap } from './ledger-workspace-types';
 import type { Snapshot } from './types';
 import { importUrlProblem } from './ledger-import-url';
 import {
@@ -34,6 +35,97 @@ export function importReferenceTarget(
   return service ? { ...service, kind: 'service' as const } : null;
 }
 
+// Mirrors the owner tables used by WorkspaceLedger.saveScope. Services have
+// system-wide names. Nodes and accounts use their parent as an additional key.
+function conflictingNames(
+  snapshot: Snapshot,
+  rows: ImportCandidate[],
+  targets: ReturnType<typeof importTargets>,
+) {
+  const conflicts = new Set<string>();
+  const groups = new Map<string, { row?: string; env: string[] | null; target?: string }[]>();
+  function add(
+    kind: LedgerImportKind,
+    name: string,
+    env: string[] | null,
+    owner: string,
+    row?: string,
+    target?: string,
+  ) {
+    if (!name.trim()) return;
+    const table = ['server', 'database', 'redis', 'other'].includes(kind)
+      ? 'resource'
+      : ['job', 'backup'].includes(kind)
+        ? 'operation'
+        : kind;
+    const key = JSON.stringify([
+      table,
+      owner,
+      name.trim().replace(/[A-Z]/g, (c) => c.toLowerCase()),
+    ]);
+    const old = groups.get(key) ?? [];
+    for (const entry of old) {
+      if (target && entry.target === target) continue;
+      if (kind !== 'service' && !environmentsOverlap(env, entry.env)) continue;
+      if (row) conflicts.add(row);
+      if (entry.row) conflicts.add(entry.row);
+    }
+    old.push({ row, env, target });
+    groups.set(key, old);
+  }
+  const owners = new Map<string, string>();
+  for (const n of snapshot.deploymentNodes) owners.set(n.id, n.serviceId);
+  for (const a of snapshot.accounts) owners.set(a.id, a.resourceId || a.accessId || '');
+  const byId = new Map(targets.map((t) => [t.id, t]));
+  for (const t of targets)
+    add(t.kind, t.name, t.environmentIds, owners.get(t.id) ?? '', undefined, t.id);
+  for (const row of rows) {
+    if (!row.selected) continue;
+    const target = row.update && byId.get(row.update.targetId);
+    const ref = row.kind === 'node' ? row.service : row.kind === 'account' ? row.owner : null;
+    const owner = target
+      ? (owners.get(target.id) ?? '')
+      : ref
+        ? 'existing' in ref
+          ? ref.existing
+          : (rows.find((r) => r.id === ref.candidate)?.update?.targetId ?? ref.candidate)
+        : '';
+    const env =
+      target && !row.update?.environmentOverride ? target.environmentIds : row.environmentIds;
+    const name = target && !row.update?.fields.includes('name') ? target.name : row.name;
+    add(row.kind, name, env, owner, row.id, target?.id);
+  }
+  return conflicts;
+}
+export function lowRiskIds(
+  snapshot: Snapshot,
+  systemId: string,
+  kind: LedgerImportKind | 'all',
+  rows: ImportCandidate[],
+  edits: Record<string, string>,
+) {
+  const targets = importTargets(snapshot, systemId);
+  const problems = importCandidateProblems(
+    snapshot,
+    systemId,
+    kind,
+    rows.map((r) => (r.selected ? { ...r, reviewed: true } : r)),
+  );
+  return new Set(
+    rows
+      .filter(
+        (r) =>
+          r.selected &&
+          !r.update &&
+          !r.warnings.length &&
+          !problems[r.id].length &&
+          ![r, ...r.accounts].some((a) => a.passwordRef || edits[a.id]) &&
+          !reviewMatches(r, rows, targets, snapshot).some((m) => m.strong),
+      )
+      .map((r) => r.id),
+  );
+}
+
 export function importCandidateProblems(
   snapshot: Snapshot,
   systemId: string,
@@ -42,12 +134,15 @@ export function importCandidateProblems(
 ) {
   const result: Record<string, string[]> = {};
   const allTargets = importTargets(snapshot, systemId);
+  const conflicts = conflictingNames(snapshot, candidates, allTargets);
   const targets = new Map(allTargets.map((t) => [t.id, t]));
   for (const candidate of candidates) {
     const errors: string[] = [];
     result[candidate.id] = errors;
     if (!candidate.selected) continue;
     if (!candidate.name.trim()) errors.push('请填写名称');
+    if (conflicts.has(candidate.id))
+      errors.push('同名记录的适用范围重叠，请转为更新已有、修改名称或调整环境，或跳过本条');
     if (!candidate.reviewed) errors.push('请核对来源并确认本条资料');
     if (kind !== 'all' && candidate.kind !== kind) errors.push('超出本次所选类型');
     const effectiveEnvironments =
@@ -71,7 +166,12 @@ export function importCandidateProblems(
         errors.push('部署节点需要明确环境');
     }
     for (const [index, address] of candidate.addresses.entries()) {
-      if (candidate.update && !candidate.update.fields.includes('url:' + address.id)) continue;
+      if (
+        candidate.update &&
+        !candidate.update.fields.includes('url:' + address.id) &&
+        !candidate.update.fields.includes('addAddress:' + address.id)
+      )
+        continue;
       const problem = importUrlProblem(address.url);
       if (problem) errors.push(`地址 ${index + 1}：${problem}`);
     }
@@ -79,6 +179,34 @@ export function importCandidateProblems(
       const t = targets.get(candidate.update.targetId);
       if (!t || t.kind !== candidate.kind) errors.push('请选择当前系统的同类型更新目标');
       else {
+        const changes = new Set(candidate.update.fields);
+        const accounts = [...(t.attachedAccounts ?? [])];
+        for (const a of candidate.accounts)
+          if (changes.has('addAccount:' + a.id)) {
+            if (
+              !a.name.trim() ||
+              accounts.some(
+                (x) =>
+                  x.name.trim().toLowerCase() === a.name.trim().toLowerCase() ||
+                  (a.username.trim() && x.username === a.username.trim()),
+              )
+            )
+              errors.push('追加账号的用途或用户名重复，请修改或取消勾选');
+            accounts.push(a);
+          }
+        for (const a of candidate.connections)
+          if (changes.has('addConnection:' + a.id)) {
+            if (!a.label.trim()) errors.push('请填写新连接名称');
+            if (a.port && (!/^\d+$/.test(a.port) || +a.port < 1 || +a.port > 65535))
+              errors.push('端口应为 1 到 65535，或留空');
+            if (a.server) {
+              const server = importReferenceTarget(snapshot, candidates, a.server);
+              if (server?.kind !== 'server' || (server.systemId && server.systemId !== systemId))
+                errors.push('新连接的服务器无效');
+            }
+          }
+        if (candidate.addresses.some((a) => changes.has('addAddress:' + a.id) && !a.label.trim()))
+          errors.push('请填写新地址名称');
         if (
           !candidate.update.fields.length &&
           sameEnvironment(t.environmentIds, effectiveEnvironments ?? [])

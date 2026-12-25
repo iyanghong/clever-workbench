@@ -439,7 +439,12 @@ test('手动检查仅在设置中，新版按钮显示在品牌旁并保留下�
     await expect(badge.locator('.update-badge-ring')).toHaveAttribute('style', /97%/);
     await expect(tooltip).toHaveText('97%');
     await expect(tooltip).toBeVisible();
-    await tooltip.screenshot({
+    // A locator screenshot can scroll the floating layer and move the badge out
+    // from under the pointer. Capture the current viewport region without scrolling.
+    const hintBox = await tooltip.boundingBox();
+    expect(hintBox).not.toBeNull();
+    await page.screenshot({
+      clip: hintBox!,
       path: info.outputPath('update-progress-hover.png'),
       animations: 'disabled',
     });

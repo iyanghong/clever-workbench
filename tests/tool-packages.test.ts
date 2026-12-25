@@ -168,3 +168,25 @@ test('合集校验所有子包与清单，一项被篡改时保留其他可导�
     inspectBundle(await fixtureZip([...entries, ['extra', 'unexpected']]), '0.1.38'),
   ).rejects.toThrow();
 });
+
+test('v2 元数据要求明确工作台版本，v1 仍只接受旧契约', async () => {
+  const actions = [
+    {
+      name: 'open',
+      title: '打开',
+      description: '打开工具',
+      mode: 'ui',
+      effect: 'read',
+      agentHint: '预填',
+      tags: ['日志'],
+      inputSchema: {
+        type: 'object',
+        properties: { q: { type: 'string', examples: ['日志'], default: '' } },
+      },
+    },
+  ];
+  await expect(inspectToolPackage(await toolFixture({ actions }))).rejects.toThrow();
+  const v2 = await toolFixture({ actions, sdkVersion: 2, minAppVersion: '0.1.53' });
+  await expect(inspectToolPackage(v2, '0.1.52')).rejects.toThrow();
+  expect((await inspectToolPackage(v2, '0.1.53')).manifest.actions).toEqual(actions);
+});

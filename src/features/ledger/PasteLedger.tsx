@@ -859,6 +859,7 @@ export function PasteLedger({
                         {h || `列 ${i + 1}`}
                         <Select
                           aria-label={`映射第 ${i + 1} 列`}
+                          virtual={false}
                           value={mapping[i] ?? 'unmapped'}
                           onChange={(e) => {
                             markNewRecordChanged();

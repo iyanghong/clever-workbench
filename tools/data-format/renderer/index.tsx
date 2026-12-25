@@ -16,6 +16,7 @@ const labels: Record<JsonOperation, string> = {
   unescape: '取消字符串转义',
 };
 
+import { useToolLink } from '../../../src/live-tool';
 export default function DataFormatPage({ launch }: ToolPageProps) {
   const initial: Partial<Launch> = launch ?? {};
   const [input, setInput] = useState(initial.input ?? ''),
@@ -33,6 +34,14 @@ export default function DataFormatPage({ launch }: ToolPageProps) {
       setError(cause instanceof Error ? cause.message : String(cause));
     }
   };
+  useToolLink<Launch>('data-format', '数据格式助手', { input, operation, path, indent }, (next) => {
+    if (next.input !== undefined) setInput(next.input);
+    if (next.operation !== undefined) setOperation(next.operation);
+    if (next.path !== undefined) setPath(next.path);
+    if (next.indent !== undefined) setIndent(next.indent);
+    setOutput('');
+    setError('');
+  });
   return (
     <div className="utility-tool">
       <PageHeading

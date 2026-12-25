@@ -13,6 +13,10 @@ export type ImportTarget = {
   addresses: AccessAddress[];
   connections: ResourceConnection[];
   ownerBound?: boolean;
+  tags?: string[];
+  attachedAccounts?: { id: string; name: string; username: string }[];
+  documentIds?: string[];
+
   matchAddresses?: string[];
 };
 export function importTargets(s: Snapshot, systemId: string): ImportTarget[] {
@@ -47,6 +51,19 @@ export function importTargets(s: Snapshot, systemId: string): ImportTarget[] {
       addresses,
       connections,
       ownerBound: !!owner,
+      tags: scope ? scopeFor(s.scopes, scope, r.id, r.environmentId).tags : [],
+      attachedAccounts: ['resource', 'access'].includes(scope ?? '')
+        ? s.accounts
+            .filter((a) => a.resourceId === r.id || a.accessId === r.id)
+            .map(({ id, name, username }) => ({ id, name, username }))
+        : [],
+      documentIds:
+        'documentIds' in r
+          ? (r.documentIds as string[])
+          : 'documentId' in r && r.documentId
+            ? [String(r.documentId)]
+            : [],
+
       ...(scope === 'resource'
         ? {
             matchAddresses: connections.map(
@@ -243,7 +260,7 @@ export function matchedChild<T extends { label: string }>(
   const hit = list.filter((x) => x.label === item.label);
   if (hit.length === 1 && incoming.filter((x) => x.label === item.label).length === 1)
     return hit[0];
-  if (list.length === 1 && incoming.length === 1) return list[0];
+
   return undefined;
 }
 export function importChanges(c: ImportCandidate, t: ImportTarget): FieldChange[] {
@@ -259,14 +276,32 @@ export function importChanges(c: ImportCandidate, t: ImportTarget): FieldChange[
   }
   for (const [k, v] of Object.entries(c.fields))
     add('field:' + k, k, t.values['field:' + k] ?? '', v);
+  if (!['node', 'account'].includes(t.kind))
+    for (const tag of new Set(c.tags.map((x) => x.trim()).filter(Boolean)))
+      if (!t.tags?.includes(tag)) add('addTag:' + tag, '标签', '', tag);
+  if (['database', 'other', 'redis', 'server', 'access'].includes(t.kind))
+    for (const a of c.accounts) add('addAccount:' + a.id, '账号', '', a.name + ' · ' + a.username);
   if (t.kind === 'access')
     for (const a of c.addresses) {
       const old = matchedChild(t.addresses, c.addresses, a);
+      if (!old) {
+        add('addAddress:' + a.id, '地址 · ' + a.label, '', completeImportUrl(a.url));
+        continue;
+      }
       add('url:' + a.id, old?.label ?? a.label, old?.url ?? '', completeImportUrl(a.url));
     }
   if (['database', 'other', 'redis'].includes(t.kind))
     for (const a of c.connections) {
       const old = matchedChild(t.connections, c.connections, a);
+      if (!old) {
+        add(
+          'addConnection:' + a.id,
+          '连接 · ' + a.label,
+          '',
+          [a.address, a.port, a.role, a.server ? '关联服务器' : ''].filter(Boolean).join(' · '),
+        );
+        continue;
+      }
       for (const k of ['address', 'port', 'role'] as const)
         add(
           'connection:' + a.id + ':' + k,
