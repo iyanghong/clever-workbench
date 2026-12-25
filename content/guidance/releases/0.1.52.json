@@ -156,5 +156,10 @@
   "version": "0.1.52",
   "tag": "v0.1.52",
   "sourceSha": "555846e8a9c8a8bc7cb9a499909bf4bdfbef5e12",
-  "publication": "pending"
+  "publication": "published",
+  "publicationEvidence": {
+    "releaseId": 496864319,
+    "publishedAt": "2026-12-25T02:57:10Z",
+    "releaseSha": "f5f9642b86890569d35160a4a69ed08d1c22dafd"
+  }
 }

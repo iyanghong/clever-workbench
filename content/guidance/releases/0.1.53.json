@@ -1,0 +1,151 @@
+{
+  "schemaVersion": 1,
+  "kind": "release",
+  "operationChange": "changed",
+  "summary": "Agent 支持弹窗提问、批量审批、临时附件、工具回填与本机 MCP，台账支持多来源智能导入与对话纠偏。",
+  "changes": [
+    {
+      "id": "agent-conversation",
+      "summary": "在对话里选择或填写答案，暂存后继续。可用快捷指令和临时附件补充背景，逐项编辑并确认任务、台账和笔记。",
+      "guideIds": [
+        "knowledge-agent"
+      ]
+    },
+    {
+      "id": "agent-tools",
+      "summary": "从工具页带着输入发起提问，确认后把建议原地填回。外部工具可按动作授权。",
+      "guideIds": [
+        "local-productivity-tools",
+        "tool-marketplace"
+      ]
+    },
+    {
+      "id": "agent-mcp",
+      "summary": "在设置中按需开启本机 MCP 服务。外部客户端发起写入前，需在工作台逐次确认。",
+      "guideIds": [
+        "knowledge-agent"
+      ]
+    },
+    {
+      "id": "agent-ledger-import",
+      "summary": "在台账选择智能导入，使用共用模型服务提取文档或粘贴文本。逐批确认外发，纠偏后可批量确认无冲突项、追加账号并建立文档引用。",
+      "guideIds": [
+        "ledger-file-import"
+      ]
+    }
+  ],
+  "review": {
+    "status": "completed-with-gaps",
+    "reviewer": "Codex（隔离自动化核对）",
+    "checkedAt": "2026-12-25T04:24:57.470Z",
+    "source": "f5f9642b86890569d35160a4a69ed08d1c22dafd 与本地 Agent 协议、台账智能导入改动",
+    "environment": "临时 SQLite 资料、Docker Linux 虚拟桌面、本机回环 HTTP 和独立 stdio 进程。",
+    "checks": [
+      {
+        "guideId": "knowledge-agent",
+        "stepIds": [
+          "model-tools",
+          "chat",
+          "questions",
+          "approval",
+          "mcp"
+        ],
+        "result": "passed",
+        "evidence": "Agent 编排、备份与服务测试验证模型、附件、授权、编辑后批准和恢复。虚拟桌面验证四题表单、Esc 暂存、提交续跑及 MCP 写入排队。"
+      },
+      {
+        "guideId": "local-productivity-tools",
+        "stepIds": [
+          "agent"
+        ],
+        "result": "passed",
+        "evidence": "虚拟桌面验证数据格式助手发起提问、打开动作卡和原地回填。"
+      },
+      {
+        "guideId": "tool-marketplace",
+        "stepIds": [
+          "agent-grants"
+        ],
+        "result": "passed",
+        "evidence": "校验 SDK 双版本工具、动作授权及跨工具转调拦截，隔离桌面安装广场样例。"
+      },
+      {
+        "guideId": "ledger-file-import",
+        "stepIds": [
+          "prepare-model",
+          "choose-file",
+          "analyze",
+          "review-source",
+          "map-environments",
+          "review-details",
+          "commit",
+          "discard"
+        ],
+        "result": "passed",
+        "evidence": "主进程验证旧配置迁移和加密恢复。隔离 Electron 使用受控模型验证文件、知识库、粘贴、普通对话卡片、两次外发确认、纠偏撤销、环境与密码更新、校对和放弃。"
+      },
+      {
+        "guideId": "tool-marketplace",
+        "stepIds": [
+          "browse",
+          "manage",
+          "install"
+        ],
+        "result": "passed",
+        "evidence": "沿用 v0.1.52 中内容未变的步骤核对记录。通过工具源与安装模块匿名读取官方仓库的 master 分支，安装两份工具并逐字节核对安装包。隔离桌面覆盖源配置、索引缓存、安装和升级。"
+      },
+      {
+        "guideId": "tool-marketplace",
+        "stepIds": [
+          "actions",
+          "export",
+          "import",
+          "remove"
+        ],
+        "result": "passed",
+        "evidence": "沿用 v0.1.52 中内容未变的步骤核对记录。隔离桌面验证工具互调、创建文档前的确认与取消、单包和合集导入导出、收藏与卸载清理。"
+      },
+      {
+        "guideId": "knowledge-agent",
+        "stepIds": [
+          "grant",
+          "review",
+          "ask",
+          "write"
+        ],
+        "result": "passed",
+        "evidence": "沿用 v0.1.52 中内容未变的步骤核对记录。在 Electron 里授权目录，核对敏感拦截、四类位置跳转、确认前文件变化拒写、新建目标目录与单步撤销。"
+      },
+      {
+        "guideId": "knowledge-agent",
+        "stepIds": [
+          "service",
+          "enhance",
+          "automatic"
+        ],
+        "result": "passed",
+        "evidence": "沿用 v0.1.52 中内容未变的步骤核对记录。本机回环验证 Docling、视觉模型逐页处理和另存 Markdown。注入模拟服务验证 MinerU、敏感文件门禁、自动处理与取消。"
+      },
+      {
+        "guideId": "local-productivity-tools",
+        "stepIds": [
+          "open",
+          "compare",
+          "json",
+          "time",
+          "text",
+          "table"
+        ],
+        "result": "passed",
+        "evidence": "沿用 v0.1.52 中内容未变的步骤核对记录。在 Vitest 与 Docker Linux 隔离桌面（tests/e2e/tools-and-marketplace.spec.ts）中验证配置对比新 Myers 引擎（5000 行大文本、hunk 折叠、词级高亮与 Unified/Split 切换）、五款内置纯前端工具离线包导出及动作总线回归。"
+      }
+    ],
+    "knownGaps": [
+      "未在 macOS 或 Windows 安装版实测系统授权和原生输入。未连接真实云端模型或第三方 MCP 客户端。"
+    ]
+  },
+  "version": "0.1.53",
+  "tag": "v0.1.53",
+  "sourceSha": "35f245ef245c2609f9a28baf6293b2574e36e0b3",
+  "publication": "pending"
+}
